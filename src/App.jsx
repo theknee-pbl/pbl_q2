@@ -40,33 +40,42 @@ import {
   CircleDot,
   Volume2,
   Maximize2,
-  Minimize2
+  Minimize2,
   QrCode,
 } from 'lucide-react';
 
-// --- DYNAMIC COURT / LEVEL BADGE COLOR HELPER ---
+// --- DYNAMIC COURT / LEVEL BADGE COLOR HELPER (DISTINCT COLOR PER LEVEL) ---
+const LEVEL_BADGE_STYLES = [
+  'bg-amber-100 text-amber-900 border-amber-300',
+  'bg-cyan-100 text-cyan-900 border-cyan-300',
+  'bg-emerald-100 text-emerald-900 border-emerald-300',
+  'bg-purple-100 text-purple-900 border-purple-300',
+  'bg-rose-100 text-rose-900 border-rose-300',
+  'bg-blue-100 text-blue-900 border-blue-300',
+  'bg-indigo-100 text-indigo-900 border-indigo-300',
+  'bg-orange-100 text-orange-900 border-orange-300',
+  'bg-teal-100 text-teal-900 border-teal-300',
+  'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300',
+  'bg-lime-100 text-lime-900 border-lime-300',
+  'bg-pink-100 text-pink-900 border-pink-300',
+  'bg-sky-100 text-sky-900 border-sky-300',
+  'bg-violet-100 text-violet-900 border-violet-300',
+  'bg-yellow-100 text-yellow-900 border-yellow-300',
+  'bg-red-100 text-red-900 border-red-300',
+  'bg-green-100 text-green-900 border-green-300',
+  'bg-stone-200 text-stone-900 border-stone-400',
+  'bg-zinc-200 text-zinc-900 border-zinc-400',
+  'bg-neutral-200 text-neutral-900 border-neutral-400',
+  'bg-amber-200 text-amber-950 border-amber-400',
+  'bg-cyan-200 text-cyan-950 border-cyan-400',
+  'bg-emerald-200 text-emerald-950 border-emerald-400',
+  'bg-purple-200 text-purple-950 border-purple-400',
+  'bg-rose-200 text-rose-950 border-rose-400',
+];
+
 const getCourtLevelBadgeStyle = (value) => {
-  const num = parseInt(value, 10) || 1;
-  switch (num) {
-    case 1:
-      return 'bg-amber-100 text-amber-900 border-amber-300';
-    case 2:
-      return 'bg-cyan-100 text-cyan-900 border-cyan-300';
-    case 3:
-      return 'bg-emerald-100 text-emerald-900 border-emerald-300';
-    case 4:
-      return 'bg-purple-100 text-purple-900 border-purple-300';
-    case 5:
-      return 'bg-rose-100 text-rose-900 border-rose-300';
-    case 6:
-      return 'bg-blue-100 text-blue-900 border-blue-300';
-    case 7:
-      return 'bg-indigo-100 text-indigo-900 border-indigo-300';
-    case 8:
-      return 'bg-orange-100 text-orange-900 border-orange-300';
-    default:
-      return 'bg-slate-100 text-slate-900 border-slate-300';
-  }
+  const num = Math.max(1, parseInt(value, 10) || 1);
+  return LEVEL_BADGE_STYLES[(num - 1) % LEVEL_BADGE_STYLES.length];
 };
 
 // Custom Logo Component
@@ -114,18 +123,42 @@ const calculateScheduleStrength = (playerId, rosterData, historyData) => {
   return Math.round((totalOpponentWinRate / countedOpponents) * 100);
 };
 
-// --- CORE BAYESIAN & RANKING METRIC CALCULATOR ---
-const calculateAdvancedPlayerMetrics = (player, matchHistory = []) => {
+// --- WILSON SCORE LOWER BOUND HELPER (SMART LADDER) ---
+const calculateWilsonScoreLowerBound = (wins, totalGames, z = 1.645) => {
+  if (!totalGames || totalGames <= 0) return 0;
+  const n = totalGames;
+  const p = Math.max(0, Math.min(1, (wins || 0) / n));
+  const z2 = z * z;
+  const numerator =
+    p +
+    z2 / (2 * n) -
+    z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n);
+  const denominator = 1 + z2 / n;
+  return Math.max(0, numerator / denominator);
+};
+
+// --- CORE BAYESIAN & WILSON RANKING METRIC CALCULATOR ---
+const calculateAdvancedPlayerMetrics = (player, matchHistory = [], mode = 'smart_ladder') => {
   const games = player.gamesPlayed || 0;
   const wins = player.wins || 0;
-  
-  const m = 5; 
-  const mu = 0.50; 
-  
+  const rawWinRate = games > 0 ? (wins / games) : 0;
+
+  const m = 4;
+  const mu = 0.50;
   const bayesianWinRate = (wins + (m * mu)) / (games + m);
-  const k = 0.2; 
-  const participationMultiplier = 1 - Math.exp(-k * games);
-  const finalScore = bayesianWinRate * participationMultiplier;
+
+  const wilsonScore = calculateWilsonScoreLowerBound(wins, games, 1.645);
+  const sosBonus = ((player.scheduleStrength || 0) / 100) * 0.15;
+
+  let finalScore;
+  if (mode === 'smart_ladder') {
+    finalScore = (wilsonScore * 0.85) + sosBonus;
+  } else {
+    const k = 0.25;
+    const participationMultiplier = 1 - Math.exp(-k * games);
+    finalScore = (rawWinRate * 0.45) + (bayesianWinRate * participationMultiplier * 0.40) + sosBonus;
+  }
+
   const MIN_GAMES_THRESHOLD = 5;
   const isQualified = games >= MIN_GAMES_THRESHOLD;
 
@@ -134,8 +167,9 @@ const calculateAdvancedPlayerMetrics = (player, matchHistory = []) => {
   const avgWaitTimeSec = games > 0 ? Math.round(totalWaitSec / games) : 0;
 
   return {
-    rawWinRate: games > 0 ? (wins / games) : 0,
+    rawWinRate,
     bayesianWinRate,
+    wilsonScore,
     finalScore,
     isQualified,
     avgWaitTimeSec
@@ -165,9 +199,10 @@ export default function App() {
   const [checkedInSearch, setCheckedInSearch] = useState('');
   const [poolSearch, setPoolSearch] = useState('');
   const [playerSearchQuery, setPlayerSearchQuery] = useState('');
+  const [inspectedPlayerId, setInspectedPlayerId] = useState(null);
 
   const [queueMode, setQueueMode] = useState(() => {
-    return localStorage.getItem('pickleq_queue_mode') || 'independent';
+    return localStorage.getItem('pickleq_queue_mode') || 'smart_ladder';
   });
 
   const [totalCourtCount, setTotalCourtCount] = useState(() => {
@@ -175,11 +210,14 @@ export default function App() {
   });
 
   const [totalLevelCount, setTotalLevelCount] = useState(() => {
-    return parseInt(localStorage.getItem('pickleq_level_count') || '3', 10);
+    return parseInt(localStorage.getItem('pickleq_level_count') || '5', 10);
   });
 
   const [defaultCheckInLevel, setDefaultCheckInLevel] = useState(() => {
-    return parseInt(localStorage.getItem('pickleq_default_checkin_level') || '1', 10);
+    const saved = localStorage.getItem('pickleq_default_checkin_level');
+    if (saved) return parseInt(saved, 10);
+    const initialLevels = parseInt(localStorage.getItem('pickleq_level_count') || '5', 10);
+    return Math.max(1, Math.ceil(initialLevels / 2));
   });
 
   const [sessionActive, setSessionActive] = useState(() => {
@@ -199,7 +237,6 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const publicView = useMemo(() => {
     const p = new URLSearchParams(window.location.search);
-    // Accept both cases so already-shared links keep working.
     const k = (p.get('k') || '').toLowerCase();
     return p.get('view') === 'public' && k === 'queue2026';
   }, []);
@@ -234,13 +271,14 @@ export default function App() {
   const [roster, setRoster] = useState(() => {
     const saved = localStorage.getItem('pickleq_roster');
     if (saved) return JSON.parse(saved);
+    const mid = Math.max(1, Math.ceil(totalLevelCount / 2));
     return [
-      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, level: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, headToHead: {}, scheduleStrength: 0 },
-      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, level: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, headToHead: {}, scheduleStrength: 0 },
-      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, level: 2, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, headToHead: {}, scheduleStrength: 0 },
-      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, level: 2, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, headToHead: {}, scheduleStrength: 0 },
-      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, level: 3, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, headToHead: {}, scheduleStrength: 0 },
-      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, level: 3, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, headToHead: {}, scheduleStrength: 0 },
+      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, level: mid, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, headToHead: {}, scheduleStrength: 0 },
+      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, level: mid, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, headToHead: {}, scheduleStrength: 0 },
+      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, level: mid, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, headToHead: {}, scheduleStrength: 0 },
+      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, level: mid, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, headToHead: {}, scheduleStrength: 0 },
+      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, level: mid, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, headToHead: {}, scheduleStrength: 0 },
+      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, level: mid, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, headToHead: {}, scheduleStrength: 0 },
     ];
   });
 
@@ -256,6 +294,42 @@ export default function App() {
   });
 
   const fileInputRef = useRef(null);
+
+  const isIndependentCategory = queueMode === 'independent' || queueMode === 'smart_ladder';
+  const maxAllowedLevels = queueMode === 'smart_ladder' ? 25 : 10;
+  const middleLevel = Math.max(1, Math.ceil(totalLevelCount / 2));
+
+  const togglePlayerInspection = (playerId, e) => {
+    e?.stopPropagation();
+    setInspectedPlayerId(prev => (prev === playerId ? null : playerId));
+  };
+
+  const renderPlayerTooltipBadge = (player, isDarkCard = false) => {
+    if (inspectedPlayerId !== player.id) return null;
+    const partnerName = getPartnerName(player.partnerId);
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`mt-1.5 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+          isDarkCard
+            ? 'bg-gray-900 text-cyan-200 border-gray-700'
+            : 'bg-cyan-50 text-cyan-900 border-cyan-200'
+        }`}
+      >
+        <span>
+          Level {player.level}
+          {partnerName ? ` • Partner: ${partnerName}` : player.partnerId ? ' • Linked Partner' : ''}
+        </span>
+        <button
+          type="button"
+          onClick={() => setInspectedPlayerId(null)}
+          className="text-[10px] underline opacity-75 hover:opacity-100 cursor-pointer"
+        >
+          Hide
+        </button>
+      </div>
+    );
+  };
 
   const handleAnnounceMatch = (court) => {
     if (!('speechSynthesis' in window)) {
@@ -292,6 +366,7 @@ export default function App() {
     setLoginPassword('');
   };
 
+  // --- COMPETITIVE RANKING LOGIC (Wilson in Smart Ladder; Bayesian in other modes) ---
   const rankedRoster = useMemo(() => {
     const getHeadToHeadWinner = (playerA, playerB) => {
       if (!playerA.headToHead || !playerB.headToHead) return 0;
@@ -306,7 +381,7 @@ export default function App() {
     };
 
     const eligibleRoster = roster.map(player => {
-      const metrics = calculateAdvancedPlayerMetrics(player);
+      const metrics = calculateAdvancedPlayerMetrics(player, matchHistory, queueMode);
       return { ...player, ...metrics };
     }).filter((p) => p.isCheckedIn || p.gamesPlayed > 0);
 
@@ -319,14 +394,30 @@ export default function App() {
         const courtA = a.assignedCourt || totalCourtCount;
         const courtB = b.assignedCourt || totalCourtCount;
         if (courtA !== courtB) return courtA - courtB;
-        if (a.finalScore !== b.finalScore) return b.finalScore - a.finalScore;
+        if (Math.abs(a.finalScore - b.finalScore) > 0.0001) return b.finalScore - a.finalScore;
+        if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
+        if (a.gamesPlayed !== b.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
         const sosA = a.scheduleStrength || 0;
         const sosB = b.scheduleStrength || 0;
         if (sosA !== sosB) return sosB - sosA;
-        return getHeadToHeadWinner(a, b);
+        const h2h = getHeadToHeadWinner(a, b);
+        if (h2h !== 0) return h2h;
+        return (b.level || 1) - (a.level || 1);
+      } else if (queueMode === 'smart_ladder') {
+        if (Math.abs(a.finalScore - b.finalScore) > 0.0001) return b.finalScore - a.finalScore;
+        if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
+        if (a.gamesPlayed !== b.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
+        const sosA = a.scheduleStrength || 0;
+        const sosB = b.scheduleStrength || 0;
+        if (sosA !== sosB) return sosB - sosA;
+        const h2h = getHeadToHeadWinner(a, b);
+        if (h2h !== 0) return h2h;
+        return (b.level || 1) - (a.level || 1);
       } else {
         if (b.level !== a.level) return b.level - a.level;
-        if (a.finalScore !== b.finalScore) return b.finalScore - a.finalScore;
+        if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
+        if (Math.abs(a.finalScore - b.finalScore) > 0.0001) return b.finalScore - a.finalScore;
+        if (a.gamesPlayed !== b.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
         const sosA = a.scheduleStrength || 0;
         const sosB = b.scheduleStrength || 0;
         if (sosA !== sosB) return sosB - sosA;
@@ -342,8 +433,10 @@ export default function App() {
         const currCourt = player.assignedCourt || totalCourtCount;
 
         const isDifferent = queueMode === 'dependent'
-          ? (prev.isQualified !== player.isQualified || prevCourt !== currCourt || prev.finalScore !== player.finalScore || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0)
-          : (prev.isQualified !== player.isQualified || prev.level !== player.level || prev.finalScore !== player.finalScore || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0);
+          ? (prev.isQualified !== player.isQualified || prevCourt !== currCourt || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0 || prev.level !== player.level)
+          : queueMode === 'smart_ladder'
+          ? (prev.isQualified !== player.isQualified || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || prev.gamesPlayed !== player.gamesPlayed || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0 || prev.level !== player.level)
+          : (prev.isQualified !== player.isQualified || prev.level !== player.level || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0);
 
         if (isDifferent) {
           currentRank += 1;
@@ -351,12 +444,11 @@ export default function App() {
       }
       return { ...player, calculatedRank: currentRank };
     });
-  }, [roster, queueMode, totalCourtCount]);
+  }, [roster, queueMode, totalCourtCount, matchHistory]);
 
   const leaderboardTop = useMemo(() => rankedRoster.filter(p => p.gamesPlayed > 0).slice(0, 10), [rankedRoster]);
   const leaderboardFull = useMemo(() => rankedRoster.filter(p => p.gamesPlayed > 0), [rankedRoster]);
   const qualifiedRoster = useMemo(() => rankedRoster.filter(p => p.isQualified), [rankedRoster]);
-  const provisionalRoster = useMemo(() => rankedRoster.filter(p => !p.isQualified), [rankedRoster]);
 
   const podiumData = useMemo(() => {
     const rank1 = qualifiedRoster.filter(p => p.calculatedRank === 1);
@@ -386,13 +478,13 @@ export default function App() {
     return { player: targetPlayer, matches };
   }, [playerSearchQuery, roster, matchHistory]);
 
-  const activeCourtPlayerIds = new Set(
+  const activeCourtPlayerIds = useMemo(() => new Set(
     courts.flatMap((c) => [...c.teamA, ...c.teamB].map((p) => p.id))
-  );
+  ), [courts]);
 
-  const checkedInQueue = roster.filter(
+  const checkedInQueue = useMemo(() => roster.filter(
     (p) => p.isCheckedIn && !activeCourtPlayerIds.has(p.id)
-  );
+  ), [roster, activeCourtPlayerIds]);
 
   useEffect(() => localStorage.setItem('pickleq_queue_mode', queueMode), [queueMode]);
   useEffect(() => localStorage.setItem('pickleq_court_count', totalCourtCount.toString()), [totalCourtCount]);
@@ -410,13 +502,10 @@ export default function App() {
   }, [sessionStartedAt]);
 
   // ---- Google Sheets sync ----
-  // Direction is one-way: the scorer's device (the non-public view) owns the
-  // session and publishes it; the public/spectator view only ever reads.
   const [syncStatus, setSyncStatus] = useState(SHEET_ENABLED ? 'loading' : 'off');
   const syncReady = useRef(false);
   const [remoteUpdatedAt, setRemoteUpdatedAt] = useState(null);
 
-  // Apply one published snapshot to local state. Used by the spectator poll.
   const applyRemoteState = (s) => {
     if (!s || !s.roster) return;
     if (s.queueMode) setQueueMode(s.queueMode);
@@ -432,7 +521,6 @@ export default function App() {
     setSessionStartedAt(s.sessionStartedAt || null);
   };
 
-  // SCORER: read once on boot so a refresh does not lose the session.
   useEffect(() => {
     if (!SHEET_ENABLED || publicView) return;
     fetch(`${SHEET_URL}?t=${Date.now()}`)
@@ -445,11 +533,6 @@ export default function App() {
       .catch(() => { syncReady.current = false; setSyncStatus('error'); });
   }, []);
 
-  // SPECTATOR: poll for the latest published snapshot.
-  // - one request in flight at a time, so a slow Apps Script cold start cannot
-  //   stack another read on top of it
-  // - failures counted locally (not read off syncStatus, which is stale inside
-  //   this closure) so the backoff actually engages
   useEffect(() => {
     if (!SHEET_ENABLED || !publicView) return;
 
@@ -458,8 +541,8 @@ export default function App() {
     let timer = null;
     let inFlight = false;
 
-    const POLL_OK_MS = 12000;   // healthy cadence — Apps Script is not fast
-    const POLL_MAX_MS = 45000;  // ceiling while failing
+    const POLL_OK_MS = 12000;
+    const POLL_MAX_MS = 45000;
 
     const schedule = (ms) => {
       if (stopped) return;
@@ -494,10 +577,6 @@ export default function App() {
     return () => { stopped = true; clearTimeout(timer); };
   }, [publicView]);
 
-  // SCORER ONLY: publish on change. Guards:
-  //  - never publish from the spectator view (would clobber the session)
-  //  - wait until the boot read has settled, so we don't overwrite with seeds
-  //  - debounce, because roster changes fire on every check-in
   const publishInFlight = useRef(false);
   const pendingPublish = useRef(null);
 
@@ -509,8 +588,6 @@ export default function App() {
     setSyncStatus('saving');
 
     const timer = setTimeout(() => {
-      // A write already on the wire: keep the newest payload queued and let the
-      // completion handler pick it up, instead of firing a second POST.
       if (publishInFlight.current) return;
 
       const send = (payload) => {
@@ -521,7 +598,6 @@ export default function App() {
           .catch(() => setSyncStatus('error'))
           .finally(() => {
             publishInFlight.current = false;
-            // Anything queued while this write was in flight goes out now.
             if (pendingPublish.current && pendingPublish.current !== payload) {
               const next = pendingPublish.current;
               pendingPublish.current = null;
@@ -630,7 +706,8 @@ export default function App() {
               rank: p.calculatedRank, name: p.name, level: p.level, assignedCourt: p.assignedCourt || null,
               gamesPlayed: p.gamesPlayed, wins: p.wins, losses: p.losses,
               winRate: p.rawWinRate || 0, finalScore: p.finalScore || 0,
-              isQualified: !!p.isQualified, timePlayedSec: p.timePlayedSec || 0
+              isQualified: !!p.isQualified, timePlayedSec: p.timePlayedSec || 0,
+              scheduleStrength: p.scheduleStrength || 0
             })),
           matchHistory: JSON.parse(JSON.stringify(matchHistory))
         };
@@ -664,13 +741,15 @@ export default function App() {
     e.preventDefault();
     if (!playerName.trim()) return;
 
+    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
+
     const newPlayer = {
       id: Date.now().toString() + Math.random().toString(36).substring(2, 5),
       name: playerName.trim(),
       gamesPlayed: 0, 
       wins: 0,
       losses: 0,
-      level: defaultCheckInLevel, 
+      level: startLvl, 
       assignedCourt: 1,
       courtGames: {},
       timePlayedSec: 0,
@@ -688,6 +767,7 @@ export default function App() {
   const parseAndAddPlayerLines = (rawContent) => {
     const lines = rawContent.split(/\r?\n/);
     const newPlayers = [];
+    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
 
     lines.forEach((line, index) => {
       const trimmed = line.trim();
@@ -704,7 +784,7 @@ export default function App() {
         gamesPlayed: 0,
         wins: 0,
         losses: 0,
-        level: defaultCheckInLevel,
+        level: startLvl,
         assignedCourt: 1,
         courtGames: {},
         timePlayedSec: 0,
@@ -718,7 +798,7 @@ export default function App() {
 
     if (newPlayers.length > 0) {
       setRoster((prev) => [...prev, ...newPlayers]);
-      alert(`Successfully imported ${newPlayers.length} players!`);
+      alert(`Successfully imported ${newPlayers.length} players at Level ${startLvl}!`);
       setShowImportModal(false);
       setImportTextContent('');
     } else {
@@ -741,6 +821,7 @@ export default function App() {
   };
 
   const handleToggleCheckIn = (playerId) => {
+    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
     setRoster((prev) => {
       const target = prev.find((p) => p.id === playerId);
       if (!target) return prev;
@@ -748,13 +829,12 @@ export default function App() {
       const nextState = !target.isCheckedIn;
       const partnerId = target.partnerId;
 
-      // Late check-ins receive Date.now() timestamp to wait behind earlier check-ins
       return prev.map((p) => {
         if (p.id === playerId || (partnerId && p.id === partnerId)) {
           return {
             ...p,
             isCheckedIn: nextState,
-            level: nextState && p.gamesPlayed === 0 ? defaultCheckInLevel : p.level,
+            level: nextState && p.gamesPlayed === 0 ? startLvl : p.level,
             checkedInAt: nextState ? Date.now() : null
           };
         }
@@ -904,6 +984,34 @@ export default function App() {
       });
   };
 
+  // --- SINGLE UNIFIED QUEUE FOR COURT-INDEPENDENT (SMART QUEUE + LADDER) ---
+  const unifiedSmartQueue = useMemo(() => {
+    return roster
+      .filter((p) => p.isCheckedIn && !activeCourtPlayerIds.has(p.id))
+      .sort((a, b) => {
+        const timeA = a.checkedInAt || Date.now();
+        const timeB = b.checkedInAt || Date.now();
+        if (timeA !== timeB) return timeA - timeB;
+        if (b.level !== a.level) return b.level - a.level;
+        return (b.wins || 0) - (a.wins || 0);
+      });
+  }, [roster, activeCourtPlayerIds]);
+
+  // --- QUEUE DISPLAY FOR SMART QUEUE + LADDER (1 row per player, higher level at top) ---
+  const smartLadderQueueDisplay = useMemo(() => {
+    return roster
+      .filter((p) => p.isCheckedIn && !activeCourtPlayerIds.has(p.id))
+      .sort((a, b) => {
+        const lvlA = a.level || 1;
+        const lvlB = b.level || 1;
+        if (lvlB !== lvlA) return lvlB - lvlA;
+        const timeA = a.checkedInAt || Date.now();
+        const timeB = b.checkedInAt || Date.now();
+        if (timeA !== timeB) return timeA - timeB;
+        return (b.wins || 0) - (a.wins || 0);
+      });
+  }, [roster, activeCourtPlayerIds]);
+
   const formatWaitTime = (checkedInAt) => {
     if (!checkedInAt) return '0m 0s';
     const totalSec = Math.max(0, Math.floor((now - checkedInAt) / 1000));
@@ -922,43 +1030,26 @@ export default function App() {
     return count;
   };
 
-  // --- MATCH PAIRING ALGORITHM (Prioritize first four, avoid repeat partners) ---
-  const getNextMatchFromQueue = (queueSource) => {
-    if (queueSource.length < 4) return { teamA: [], teamB: [], valid: false };
+  // --- PAIRS FOUR SELECTED PLAYERS INTO BALANCED TEAMS ---
+  const pairFourPlayersIntoTeams = (fourPlayers) => {
+    if (fourPlayers.length < 4) return { teamA: [], teamB: [], valid: false };
+    const topFour = fourPlayers.slice(0, 4);
 
-    // 1. Strictly prioritize the first four players in the queue
-    const topFour = queueSource.slice(0, 4);
+    const byLevel = [...topFour].sort((a, b) => b.level - a.level);
 
-    // Default configuration: A & C vs B & D formation using the top four
-    const defaultConfig = {
-      teamA: [topFour[0], topFour[2]],
-      teamB: [topFour[1], topFour[3]],
-      valid: true
-    };
-
-    // Check if the default formation has repeating partners
-    const defaultRepeatPartnerships = 
-      countPastPartnerships(defaultConfig.teamA[0].id, defaultConfig.teamA[1].id, matchHistory) +
-      countPastPartnerships(defaultConfig.teamB[0].id, defaultConfig.teamB[1].id, matchHistory);
-
-    if (defaultRepeatPartnerships === 0) {
-      return defaultConfig; // Perfect match with no repeated partners among the first four
-    }
-
-    // If there's a repeating partner in the first four, check alternative pairings of these same 4 players
-    const alternativeConfigs = [
+    const candidateConfigs = [
+      { teamA: [byLevel[0], byLevel[3]], teamB: [byLevel[1], byLevel[2]] },
+      { teamA: [topFour[0], topFour[2]], teamB: [topFour[1], topFour[3]] },
       { teamA: [topFour[0], topFour[3]], teamB: [topFour[1], topFour[2]] },
-      { teamA: [topFour[0], topFour[1]], teamB: [topFour[2], topFour[3]] }
+      { teamA: [topFour[0], topFour[1]], teamB: [topFour[2], topFour[3]] },
     ];
 
-    let bestConfig = defaultConfig;
-    let minRepeats = defaultRepeatPartnerships;
+    let bestConfig = null;
+    let minRepeats = Infinity;
 
-    for (const config of alternativeConfigs) {
-      // Validate fixed partners rule if applicable
+    for (const config of candidateConfigs) {
       let validConfig = true;
-      const group = topFour;
-      for (const member of group) {
+      for (const member of topFour) {
         if (member.partnerId) {
           const isInTeamA = config.teamA.some(p => p.id === member.id);
           const partnerInSameTeam = isInTeamA 
@@ -967,7 +1058,7 @@ export default function App() {
           if (!partnerInSameTeam) validConfig = false;
         }
       }
-      if (!validConfig && group.some(p => p.partnerId)) continue;
+      if (!validConfig && topFour.some(p => p.partnerId)) continue;
 
       const repeatCount = 
         countPastPartnerships(config.teamA[0].id, config.teamA[1].id, matchHistory) +
@@ -979,11 +1070,68 @@ export default function App() {
       }
     }
 
-    // 3. If repeating partners are unavoidable, it is okay to repeat as long as the first four players are prioritized
+    if (!bestConfig) {
+      bestConfig = { teamA: [byLevel[0], byLevel[3]], teamB: [byLevel[1], byLevel[2]], valid: true };
+    }
+
     return bestConfig;
   };
 
+  // --- MATCH PAIRING ALGORITHM FOR STANDARD QUEUES ---
+  const getNextMatchFromQueue = (queueSource) => {
+    if (queueSource.length < 4) return { teamA: [], teamB: [], valid: false };
+    return pairFourPlayersIntoTeams(queueSource.slice(0, 4));
+  };
+
+  // --- SMART QUEUE + LADDER CANDIDATE MATCHES ---
+  const getCandidateMatchesSmartLadder = () => {
+    const candidateMatches = [];
+    let remainingQueue = [...unifiedSmartQueue];
+
+    while (remainingQueue.length >= 4) {
+      const anchor = remainingQueue[0];
+      const others = remainingQueue.slice(1);
+
+      const nearestThree = [...others]
+        .sort((a, b) => {
+          const distA = Math.abs((a.level || middleLevel) - (anchor.level || middleLevel));
+          const distB = Math.abs((b.level || middleLevel) - (anchor.level || middleLevel));
+          if (distA !== distB) return distA - distB;
+
+          const timeA = a.checkedInAt || Date.now();
+          const timeB = b.checkedInAt || Date.now();
+          if (timeA !== timeB) return timeA - timeB;
+
+          return (b.level || middleLevel) - (a.level || middleLevel);
+        })
+        .slice(0, 3);
+
+      const selectedFour = [anchor, ...nearestThree];
+      const match = pairFourPlayersIntoTeams(selectedFour);
+      if (!match.valid) break;
+
+      const avgLevel = Math.round(selectedFour.reduce((acc, p) => acc + (p.level || middleLevel), 0) / 4);
+      const minCheckedInAt = Math.min(...selectedFour.map((p) => p.checkedInAt || Date.now()));
+
+      candidateMatches.push({
+        level: avgLevel,
+        anchorLevel: anchor.level || middleLevel,
+        matchData: match,
+        minCheckedInAt
+      });
+
+      const usedIds = new Set(selectedFour.map((p) => p.id));
+      remainingQueue = remainingQueue.filter((p) => !usedIds.has(p.id));
+    }
+
+    return candidateMatches;
+  };
+
   const getPrioritizedCandidateMatchesIndependent = () => {
+    if (queueMode === 'smart_ladder') {
+      return getCandidateMatchesSmartLadder();
+    }
+
     const candidateMatches = [];
 
     for (let lvl = 1; lvl <= totalLevelCount; lvl++) {
@@ -1007,13 +1155,11 @@ export default function App() {
       }
     }
 
-    // Sort candidate matches: longest waiting match plays first.
-    // If check-in time is equal between different levels, prioritize higher level first.
     candidateMatches.sort((a, b) => {
       if (a.minCheckedInAt !== b.minCheckedInAt) {
         return a.minCheckedInAt - b.minCheckedInAt;
       }
-      return b.level - a.level; // Higher level takes priority when waiting time is identical
+      return b.level - a.level;
     });
 
     return candidateMatches;
@@ -1021,7 +1167,7 @@ export default function App() {
 
   // --- LIVE MATCH VIEW: preview the next two matches waiting in the queues ---
   const liveNextMatches = useMemo(() => {
-    if (queueMode === 'independent') {
+    if (isIndependentCategory) {
       return getPrioritizedCandidateMatchesIndependent()
         .slice(0, 2)
         .map((c, idx) => ({
@@ -1034,7 +1180,6 @@ export default function App() {
         }));
     }
 
-    // Court-dependent: preview for each idle court, highest priority first.
     const idleCourts = courts.filter(c => !c.isLive);
     return idleCourts
       .map(court => {
@@ -1053,7 +1198,7 @@ export default function App() {
       })
       .filter(Boolean)
       .slice(0, 2);
-  }, [queueMode, courts, roster, matchHistory, totalLevelCount, activeCourtPlayerIds]);
+  }, [queueMode, isIndependentCategory, courts, roster, matchHistory, totalLevelCount, activeCourtPlayerIds, unifiedSmartQueue]);
 
   const generateMatchForCourt = (courtId) => {
     if (!sessionActive) {
@@ -1063,10 +1208,14 @@ export default function App() {
 
     const randomFirstServe = Math.random() < 0.5 ? 'A' : 'B';
 
-    if (queueMode === 'independent') {
+    if (isIndependentCategory) {
       const candidateMatches = getPrioritizedCandidateMatchesIndependent();
       if (candidateMatches.length === 0) {
-        alert(`No level queue currently has at least 4 checked-in players ready to play.`);
+        alert(
+          queueMode === 'smart_ladder'
+            ? 'The queue currently needs at least 4 checked-in players to start a match.'
+            : 'No level queue currently has at least 4 checked-in players ready to play.'
+        );
         return;
       }
 
@@ -1149,24 +1298,46 @@ export default function App() {
 
       const updatedPlayerMap = new Map();
 
-      if (queueMode === 'independent') {
+      if (isIndependentCategory) {
         const calculateNewLevel = (currentLevel, isWinner) => {
+          const baseLvl = currentLevel || middleLevel;
           if (isWinner) {
-            return currentLevel < totalLevelCount ? currentLevel + 1 : currentLevel;
+            return baseLvl < totalLevelCount ? baseLvl + 1 : baseLvl;
           } else {
-            return currentLevel > 1 ? currentLevel - 1 : 1;
+            return baseLvl > 1 ? baseLvl - 1 : 1;
           }
         };
 
         winners.forEach((p) => {
           const existing = updatedPlayerMap.get(p.id) || {};
-          updatedPlayerMap.set(p.id, { ...existing, isWinner: true, newLevel: calculateNewLevel(currentCourt.level, true) });
+          const baseLvl = queueMode === 'smart_ladder' ? (p.level || middleLevel) : (currentCourt.level || p.level || 1);
+          updatedPlayerMap.set(p.id, { ...existing, isWinner: true, newLevel: calculateNewLevel(baseLvl, true) });
         });
 
         losers.forEach((p) => {
           const existing = updatedPlayerMap.get(p.id) || {};
-          updatedPlayerMap.set(p.id, { ...existing, isWinner: false, newLevel: calculateNewLevel(currentCourt.level, false) });
+          const baseLvl = queueMode === 'smart_ladder' ? (p.level || middleLevel) : (currentCourt.level || p.level || 1);
+          updatedPlayerMap.set(p.id, { ...existing, isWinner: false, newLevel: calculateNewLevel(baseLvl, false) });
         });
+
+        const newMatchRecord = {
+          id: Date.now().toString(),
+          matchNumber: totalMatches + 1,
+          courtId: currentCourt.id,
+          courtName: currentCourt.name,
+          level: currentCourt.level || middleLevel,
+          teamAPlayerIds: currentCourt.teamA.map(p => p.id),
+          teamBPlayerIds: currentCourt.teamB.map(p => p.id),
+          teamA: currentCourt.teamA.map(p => p.name),
+          teamB: currentCourt.teamB.map(p => p.name),
+          firstServe: currentCourt.firstServe,
+          winningTeam: winningTeamKey,
+          durationSec,
+          timestamp: Date.now()
+        };
+
+        const updatedHistory = [newMatchRecord, ...matchHistory];
+        setMatchHistory(updatedHistory);
 
         setRoster((prevRoster) => {
           const intermediateRoster = prevRoster.map((player) => {
@@ -1206,7 +1377,7 @@ export default function App() {
 
           return finalRoster.map(player => ({
             ...player,
-            scheduleStrength: calculateScheduleStrength(player.id, finalRoster, matchHistory)
+            scheduleStrength: calculateScheduleStrength(player.id, finalRoster, updatedHistory)
           }));
         });
 
@@ -1224,6 +1395,25 @@ export default function App() {
         losers.forEach((p) => {
           updatedPlayerMap.set(p.id, { isWinner: false, nextCourt: getNextCourt(false) });
         });
+
+        const newMatchRecord = {
+          id: Date.now().toString(),
+          matchNumber: totalMatches + 1,
+          courtId: currentCourt.id,
+          courtName: currentCourt.name,
+          level: currentCourt.level || 1,
+          teamAPlayerIds: currentCourt.teamA.map(p => p.id),
+          teamBPlayerIds: currentCourt.teamB.map(p => p.id),
+          teamA: currentCourt.teamA.map(p => p.name),
+          teamB: currentCourt.teamB.map(p => p.name),
+          firstServe: currentCourt.firstServe,
+          winningTeam: winningTeamKey,
+          durationSec,
+          timestamp: Date.now()
+        };
+
+        const updatedHistory = [newMatchRecord, ...matchHistory];
+        setMatchHistory(updatedHistory);
 
         setRoster((prevRoster) => {
           const intermediateRoster = prevRoster.map((player) => {
@@ -1249,28 +1439,10 @@ export default function App() {
 
           return intermediateRoster.map(player => ({
             ...player,
-            scheduleStrength: calculateScheduleStrength(player.id, intermediateRoster, matchHistory)
+            scheduleStrength: calculateScheduleStrength(player.id, intermediateRoster, updatedHistory)
           }));
         });
       }
-
-      const newMatchRecord = {
-        id: Date.now().toString(),
-        matchNumber: totalMatches + 1,
-        courtId: currentCourt.id,
-        courtName: currentCourt.name,
-        level: currentCourt.level || 1,
-        teamAPlayerIds: currentCourt.teamA.map(p => p.id),
-        teamBPlayerIds: currentCourt.teamB.map(p => p.id),
-        teamA: currentCourt.teamA.map(p => p.name),
-        teamB: currentCourt.teamB.map(p => p.name),
-        firstServe: currentCourt.firstServe,
-        winningTeam: winningTeamKey,
-        durationSec,
-        timestamp: Date.now()
-      };
-
-      setMatchHistory((prev) => [newMatchRecord, ...prev]);
 
       let newCourts = [...prevCourts];
       newCourts[courtIndex] = { 
@@ -1297,6 +1469,8 @@ export default function App() {
     const isLowest = matchLevel === 1;
     const isHighest = matchLevel === totalLevelCount;
 
+    const updatedHistory = matchHistory.map(m => m.id === matchId ? { ...m, winningTeam: newWinningTeam } : m);
+
     setRoster(prevRoster => {
       const teamAIds = targetMatch.teamAPlayerIds;
       const teamBIds = targetMatch.teamBPlayerIds;
@@ -1313,9 +1487,11 @@ export default function App() {
         if (oldWinners.includes(player.id)) {
           winsChange = -1;
           lossesChange = 1;
-          if (queueMode === 'independent') {
+          if (isIndependentCategory) {
             if (totalLevelCount <= 1) {
               levelChange = 0;
+            } else if (queueMode === 'smart_ladder') {
+              levelChange = player.level === 1 ? -1 : -2;
             } else if (isLowest || isHighest) {
               levelChange = -1;
             } else {
@@ -1323,15 +1499,17 @@ export default function App() {
             }
           } else {
             const courtId = targetMatch.courtId;
-            const prevNextCourt = courtId === 1 ? 2 : (courtId === totalLevelCount ? courtId : courtId + 1);
+            const prevNextCourt = courtId === 1 ? 2 : (courtId === totalCourtCount ? courtId : courtId + 1);
             assignedCourtUpdate = prevNextCourt;
           }
         } else if (oldLosers.includes(player.id)) {
           winsChange = 1;
           lossesChange = -1;
-          if (queueMode === 'independent') {
+          if (isIndependentCategory) {
             if (totalLevelCount <= 1) {
               levelChange = 0;
+            } else if (queueMode === 'smart_ladder') {
+              levelChange = player.level === totalLevelCount ? 1 : 2;
             } else if (isLowest || isHighest) {
               levelChange = 1;
             } else {
@@ -1339,7 +1517,7 @@ export default function App() {
             }
           } else {
             const courtId = targetMatch.courtId;
-            const prevNextCourt = courtId === 1 ? 1 : (courtId === totalLevelCount ? courtId - 1 : courtId);
+            const prevNextCourt = courtId === 1 ? 1 : (courtId === totalCourtCount ? courtId - 1 : courtId);
             assignedCourtUpdate = prevNextCourt;
           }
         }
@@ -1349,7 +1527,7 @@ export default function App() {
           const newLosses = Math.max(0, player.losses + lossesChange);
           let newLevel = player.level;
 
-          if (queueMode === 'independent') {
+          if (isIndependentCategory) {
             newLevel = Math.max(1, Math.min(totalLevelCount, player.level + levelChange));
           }
 
@@ -1382,11 +1560,11 @@ export default function App() {
 
       return updatedRoster.map(player => ({
         ...player,
-        scheduleStrength: calculateScheduleStrength(player.id, updatedRoster, matchHistory)
+        scheduleStrength: calculateScheduleStrength(player.id, updatedRoster, updatedHistory)
       }));
     });
 
-    setMatchHistory(prev => prev.map(m => m.id === matchId ? { ...m, winningTeam: newWinningTeam } : m));
+    setMatchHistory(updatedHistory);
   };
 
   const handleResetSession = () => {
@@ -1443,28 +1621,33 @@ export default function App() {
     const samplePlayer = players[0];
     const rawWinRatePercent = Math.round(samplePlayer.rawWinRate * 100);
     const courtOrLevelVal = queueMode === 'dependent' ? (samplePlayer.assignedCourt || 1) : samplePlayer.level;
+    const showLevelBadge = queueMode !== 'smart_ladder';
 
     if (rankNum === 1) {
       return (
-        <div className="bg-gradient-to-b from-amber-50 to-yellow-100/60 border-2 border-amber-400 rounded-2xl p-6 shadow-md flex flex-col items-center justify-between relative overflow-hidden order-1 md:order-2 ring-4 ring-amber-400/20">
-          <div className="absolute top-0 right-0 bg-amber-400 text-amber-950 font-black text-xs px-3 py-1 rounded-bl-xl flex items-center gap-1">
-            <Crown className="w-3 h-3 fill-amber-950" /> #1 CHAMPION {players.length > 1 && `(${players.length}-Way Tie)`}
+        <div className="bg-gradient-to-b from-amber-50 to-yellow-100/60 border-2 border-amber-400 rounded-2xl p-6 shadow-md flex flex-col items-center justify-between relative overflow-visible order-1 md:order-2 md:-translate-y-3 md:mb-3 ring-4 ring-amber-400/20">
+          <div className="absolute top-0 right-0 bg-amber-400 text-amber-950 font-black text-xs px-3 py-1 rounded-bl-xl rounded-tr-2xl flex items-center gap-1">
+            <Crown className="w-3 h-3 fill-amber-950"/> #1 CHAMPION {players.length > 1 && `(${players.length}-Way Tie)`}
           </div>
           <div className="flex flex-col items-center text-center w-full">
             <div className="w-16 h-16 rounded-full bg-amber-300 border-2 border-amber-500 flex items-center justify-center mb-2 shadow-inner relative">
-              <Crown className="w-8 h-8 text-amber-700 fill-amber-500 animate-bounce" />
+              <Crown className="w-8 h-8 text-amber-700 fill-amber-500 animate-bounce"/>
             </div>
             <div className="space-y-2 w-full my-1">
               <h3 className="font-extrabold text-gray-900 text-lg tracking-wide break-words">{namesJoined}</h3>
-              <div className="flex flex-col items-center gap-1">
-                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
-                <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                  {courtOrLevelVal}
-                </span>
-              </div>
+              {showLevelBadge && (
+                <div className="flex flex-col items-center gap-1">
+                  <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
+                  <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                    {courtOrLevelVal}
+                  </span>
+                </div>
+              )}
               <div className="mt-1 flex flex-col justify-center items-center gap-1 text-xs">
-                <span className="text-emerald-700 font-bold">{samplePlayer.wins}W - {samplePlayer.losses}L</span>
-                <span className="text-amber-700 font-extrabold bg-amber-200/60 px-2.5 py-0.5 rounded-md border border-amber-300">Raw Win: {rawWinRatePercent}%</span>
+                <span className="text-emerald-700 font-bold">{samplePlayer.wins}W - {samplePlayer.losses}L ({samplePlayer.gamesPlayed}G)</span>
+                <span className="text-amber-700 font-extrabold bg-amber-200/60 px-2.5 py-0.5 rounded-md border border-amber-300">
+                  Win: {rawWinRatePercent}%
+                </span>
               </div>
             </div>
           </div>
@@ -1480,19 +1663,23 @@ export default function App() {
           </div>
           <div className="flex flex-col items-center text-center w-full">
             <div className="w-12 h-12 rounded-full bg-slate-200 border-2 border-slate-400 flex items-center justify-center mb-2 shadow-inner">
-              <Medal className="w-6 h-6 text-slate-600" />
+              <Medal className="w-6 h-6 text-slate-600"/>
             </div>
             <div className="space-y-2 w-full my-1">
               <h3 className="font-bold text-gray-900 text-base break-words">{namesJoined}</h3>
-              <div className="flex flex-col items-center gap-1">
-                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
-                <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                  {courtOrLevelVal}
-                </span>
-              </div>
+              {showLevelBadge && (
+                <div className="flex flex-col items-center gap-1">
+                  <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
+                  <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                    {courtOrLevelVal}
+                  </span>
+                </div>
+              )}
               <div className="mt-1 flex flex-col justify-center items-center gap-1 text-xs font-semibold">
-                <span className="text-emerald-600">{samplePlayer.wins}W - {samplePlayer.losses}L</span>
-                <span className="text-slate-700 font-bold bg-slate-200/70 px-2 py-0.5 rounded-md border border-slate-300">Raw Win: {rawWinRatePercent}%</span>
+                <span className="text-emerald-600">{samplePlayer.wins}W - {samplePlayer.losses}L ({samplePlayer.gamesPlayed}G)</span>
+                <span className="text-slate-700 font-bold bg-slate-200/70 px-2 py-0.5 rounded-md border border-slate-300">
+                  Win: {rawWinRatePercent}%
+                </span>
               </div>
             </div>
           </div>
@@ -1508,19 +1695,23 @@ export default function App() {
           </div>
           <div className="flex flex-col items-center text-center w-full">
             <div className="w-12 h-12 rounded-full bg-amber-100 border-2 border-amber-700/40 flex items-center justify-center mb-2 shadow-inner">
-              <Medal className="w-6 h-6 text-amber-800" />
+              <Medal className="w-6 h-6 text-amber-800"/>
             </div>
             <div className="space-y-2 w-full my-1">
               <h3 className="font-bold text-gray-900 text-base break-words">{namesJoined}</h3>
-              <div className="flex flex-col items-center gap-1">
-                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
-                <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                  {courtOrLevelVal}
-                </span>
-              </div>
+              {showLevelBadge && (
+                <div className="flex flex-col items-center gap-1">
+                  <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">{queueMode === 'dependent' ? 'Court' : 'Level'}</span>
+                  <span className={`text-xs font-extrabold px-3 py-0.5 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                    {courtOrLevelVal}
+                  </span>
+                </div>
+              )}
               <div className="mt-1 flex flex-col justify-center items-center gap-1 text-xs font-semibold">
-                <span className="text-emerald-600">{samplePlayer.wins}W - {samplePlayer.losses}L</span>
-                <span className="text-amber-900 font-bold bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300/40">Raw Win: {rawWinRatePercent}%</span>
+                <span className="text-emerald-600">{samplePlayer.wins}W - {samplePlayer.losses}L ({samplePlayer.gamesPlayed}G)</span>
+                <span className="text-amber-900 font-bold bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300/40">
+                  Win: {rawWinRatePercent}%
+                </span>
               </div>
             </div>
           </div>
@@ -1528,7 +1719,6 @@ export default function App() {
       );
     }
   };
-
 
   const liveCourts = courts.filter(c => c.isLive);
 
@@ -1538,7 +1728,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
           <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 pb-4 border-b border-gray-200">
             <div className="flex items-center gap-3">
-              <PBLLogo className="w-12 h-12" />
+              <PBLLogo className="w-12 h-12"/>
               <div>
                 <h1 className="text-lg md:text-xl font-extrabold tracking-wider text-gray-900 uppercase">Live Match View</h1>
                 <p className="text-gray-500 text-[11px]">
@@ -1551,7 +1741,7 @@ export default function App() {
               onClick={() => setIsFullscreen(f => !f)}
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-gray-100 text-gray-700 border border-gray-200 cursor-pointer flex items-center gap-1.5"
             >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5"/> : <Maximize2 className="w-3.5 h-3.5"/>}
               {isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
             </button>
           </header>
@@ -1559,7 +1749,7 @@ export default function App() {
           <section className={`grid gap-4 ${liveCourts.length > 1 ? 'md:grid-cols-2' : 'grid-cols-1'}`}>
             {liveCourts.length === 0 ? (
               <div className="bg-white border border-gray-200 rounded-3xl p-10 text-center">
-                <Clock className="w-8 h-8 text-gray-300 mx-auto mb-2" />
+                <Clock className="w-8 h-8 text-gray-300 mx-auto mb-2"/>
                 <div className="text-sm font-bold text-gray-700">No live matches right now</div>
                 <div className="text-xs text-gray-400 mt-1">Matches appear here the moment they start on a court.</div>
               </div>
@@ -1582,7 +1772,16 @@ export default function App() {
                       </div>
                       <div className="flex flex-col gap-1.5">
                         {team.map(p => (
-                          <div key={p.id} className={`text-lg md:text-xl font-extrabold ${txt}`}>{p.name}</div>
+                          <div key={p.id}>
+                            <div
+                              onClick={(e) => togglePlayerInspection(p.id, e)}
+                              title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                              className={`text-lg md:text-xl font-extrabold ${txt} leading-snug break-words cursor-pointer`}
+                            >
+                              {p.name}
+                            </div>
+                            {renderPlayerTooltipBadge(p)}
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -1594,7 +1793,7 @@ export default function App() {
 
           <section className="bg-white border border-gray-200 rounded-3xl p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <Trophy className="w-5 h-5 text-amber-500" />
+              <Trophy className="w-5 h-5 text-amber-500"/>
               <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">Live Leaderboard</h2>
             </div>
             {leaderboardTop.length === 0 ? (
@@ -1606,11 +1805,13 @@ export default function App() {
                     <tr>
                       <th className="px-4 py-3">Rank</th>
                       <th className="px-4 py-3">Player</th>
-                      <th className="px-4 py-3">Lvl</th>
+                      {queueMode !== 'smart_ladder' && <th className="px-4 py-3">Lvl</th>}
                       <th className="px-4 py-3">GP</th>
                       <th className="px-4 py-3">W</th>
                       <th className="px-4 py-3">L</th>
                       <th className="px-4 py-3">Win %</th>
+                      <th className="px-4 py-3">SoS %</th>
+                      <th className="px-4 py-3">Rating</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1620,11 +1821,13 @@ export default function App() {
                           {p.calculatedRank === 1 ? '🥇' : p.calculatedRank === 2 ? '🥈' : p.calculatedRank === 3 ? '🥉' : `#${p.calculatedRank}`}
                         </td>
                         <td className="px-4 py-3 font-extrabold text-gray-900">{p.name}</td>
-                        <td className="px-4 py-3 font-bold text-gray-600">{p.level}</td>
+                        {queueMode !== 'smart_ladder' && <td className="px-4 py-3 font-bold text-gray-600">{p.level}</td>}
                         <td className="px-4 py-3">{p.gamesPlayed}</td>
                         <td className="px-4 py-3">{p.wins}</td>
                         <td className="px-4 py-3">{p.losses}</td>
                         <td className="px-4 py-3 font-bold text-amber-600">{Math.round((p.rawWinRate || 0) * 100)}%</td>
+                        <td className="px-4 py-3 font-bold text-purple-600">{p.scheduleStrength || 0}%</td>
+                        <td className="px-4 py-3 font-bold font-mono text-cyan-700">{Math.round((p.finalScore || 0) * 1000)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1635,7 +1838,7 @@ export default function App() {
 
           <section className="bg-white border border-gray-200 rounded-3xl p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <History className="w-5 h-5 text-cyan-600" />
+              <History className="w-5 h-5 text-cyan-600"/>
               <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">Match History</h2>
             </div>
             {matchHistory.length === 0 ? (
@@ -1671,7 +1874,7 @@ export default function App() {
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 font-sans antialiased">
         <div className="bg-white border border-gray-200 rounded-3xl max-w-md w-full p-6 md:p-8 shadow-xl relative">
           <div className="flex flex-col items-center text-center mb-6">
-            <PBLLogo className="w-20 h-20 mb-3 shadow-sm" />
+            <PBLLogo className="w-20 h-20 mb-3 shadow-sm"/>
             <h1 className="text-2xl font-extrabold tracking-wider text-gray-900 uppercase">
               Queueing System
             </h1>
@@ -1690,7 +1893,7 @@ export default function App() {
             <div className="space-y-1">
               <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">Username</label>
               <div className="relative">
-                <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2"/>
                 <input
                   type="text"
                   placeholder="Enter username"
@@ -1705,7 +1908,7 @@ export default function App() {
             <div className="space-y-1">
               <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">Password</label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2"/>
                 <input
                   type="password"
                   placeholder="Enter password"
@@ -1721,7 +1924,7 @@ export default function App() {
               type="submit"
               className="w-full mt-2 py-3 bg-cyan-600 hover:bg-cyan-500 text-white font-extrabold rounded-xl text-sm transition cursor-pointer shadow-md shadow-cyan-900/10 flex items-center justify-center gap-2"
             >
-              <Play className="w-4 h-4 fill-current" /> Sign In to System
+              <Play className="w-4 h-4 fill-current"/> Sign In to System
             </button>
           </form>
         </div>
@@ -1729,18 +1932,24 @@ export default function App() {
     );
   }
 
+  const effectiveDefaultLevel = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
+
   return (
     <div className="min-h-screen bg-white text-gray-900 p-3 sm:p-4 md:p-8 font-sans antialiased overflow-x-hidden">
       {/* HEADER */}
       <header className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-start md:items-center pb-6 mb-6 md:mb-8 border-b border-gray-200 gap-4">
         <div className="flex items-center gap-3 md:gap-4 w-full md:w-auto">
-          <PBLLogo className="w-16 h-16 md:w-24 md:h-24" />
+          <PBLLogo className="w-16 h-16 md:w-24 md:h-24"/>
           <div className="min-w-0 flex-1">
             <h1 className="text-xl md:text-3xl font-extrabold tracking-wider text-gray-900 uppercase truncate">
               PickleBol-anons Queueing
             </h1>
             <p className="text-gray-500 text-xs md:text-sm mt-0.5 md:mt-1">
-              {queueMode === 'independent' ? 'Court-Independent Level Queue & Rating System' : 'Highest Court Priority Ladder & Rating System'}
+              {queueMode === 'smart_ladder'
+                ? 'Court-Independent Smart Queue + Ladder (Wait Priority & Nearest Level Pull)'
+                : queueMode === 'independent'
+                ? 'Court-Independent Level Queue & Rating System'
+                : 'Highest Court Priority Ladder & Rating System'}
             </p>
           </div>
         </div>
@@ -1755,14 +1964,14 @@ export default function App() {
             }`}
           >
             {sessionActive ? (
-              <><LogOut className="w-4 h-4" /> End Session</>
+              <><LogOut className="w-4 h-4"/> End Session</>
             ) : (
-              <><Play className="w-4 h-4 fill-current" /> Start Session</>
+              <><Play className="w-4 h-4 fill-current"/> Start Session</>
             )}
           </button>
 
           <div className="bg-gray-50 border border-gray-200 px-3 md:px-4 py-1.5 md:py-2 rounded-xl flex items-center gap-2.5 shadow-2xs">
-            <Flame className="w-4 h-4 md:w-5 md:h-5 text-amber-500" />
+            <Flame className="w-4 h-4 md:w-5 md:h-5 text-amber-500"/>
             <div>
               <div className="text-[9px] md:text-[10px] text-gray-500 font-medium">MATCHES</div>
               <div className="text-sm md:text-base font-bold text-gray-900">{totalMatches}</div>
@@ -1774,7 +1983,7 @@ export default function App() {
             className="p-2 md:p-2.5 bg-gray-50 hover:bg-amber-50 text-gray-600 hover:text-amber-600 border border-gray-200 hover:border-amber-200 rounded-xl transition cursor-pointer"
             title="Log Out"
           >
-            <LogOut className="w-4 h-4 md:w-5 md:h-5" />
+            <LogOut className="w-4 h-4 md:w-5 md:h-5"/>
           </button>
 
           <button
@@ -1782,7 +1991,7 @@ export default function App() {
             className="p-2 md:p-2.5 bg-gray-50 hover:bg-rose-50 text-gray-600 hover:text-rose-600 border border-gray-200 hover:border-rose-200 rounded-xl transition cursor-pointer"
             title="Reset Session"
           >
-            <RotateCcw className="w-4 h-4 md:w-5 md:h-5" />
+            <RotateCcw className="w-4 h-4 md:w-5 md:h-5"/>
           </button>
         </div>
       </header>
@@ -1795,21 +2004,24 @@ export default function App() {
               onClick={() => setShowImportModal(false)}
               className="absolute top-5 right-5 p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-full transition cursor-pointer"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5"/>
             </button>
 
             <div className="flex items-center gap-3 mb-4">
-              <ClipboardPaste className="w-6 h-6 text-cyan-600" />
+              <ClipboardPaste className="w-6 h-6 text-cyan-600"/>
               <h2 className="text-xl font-bold text-gray-900">Import Player List</h2>
             </div>
 
             <p className="text-gray-500 text-xs mb-4 leading-relaxed">
-              Paste your list of players below (one player per line). Imported players will automatically start at Level {defaultCheckInLevel}.
+              Paste your list of players below (one player per line). Imported players will automatically start at Level {effectiveDefaultLevel}{queueMode === 'smart_ladder' ? ' (Middle Level)' : ''}.
             </p>
 
             <textarea
               rows="8"
-              placeholder="Alex Rivera&#10;Jordan Chen&#10;Sam Taylor&#10;Morgan Smith"
+              placeholder="Alex Rivera
+Jordan Chen
+Sam Taylor
+Morgan Smith"
               value={importTextContent}
               onChange={(e) => setImportTextContent(e.target.value)}
               className="w-full bg-gray-50 border border-gray-200 focus:border-cyan-500 rounded-xl p-3.5 text-sm font-mono text-gray-900 placeholder-gray-400 outline-none transition mb-4 resize-y"
@@ -1829,7 +2041,7 @@ export default function App() {
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full sm:w-auto px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer border border-gray-200"
               >
-                <Upload className="w-4 h-4" /> Upload CSV/TXT File
+                <Upload className="w-4 h-4"/> Upload CSV/TXT File
               </button>
 
               <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
@@ -1860,13 +2072,13 @@ export default function App() {
             onClick={() => setShowSummaryModal(false)}
             className="absolute top-4 right-4 p-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-full transition cursor-pointer z-10"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5"/>
           </button>
 
           <div ref={summaryRef} className="bg-gray-50 p-2 rounded-2xl">
             <div className="mb-6">
               <div className="flex items-center gap-3">
-                <Trophy className="w-7 h-7 text-amber-500" />
+                <Trophy className="w-7 h-7 text-amber-500"/>
                 <h2 className="text-xl md:text-2xl font-black text-gray-900 tracking-wide uppercase">
                   Session Final Summary
                 </h2>
@@ -1891,9 +2103,11 @@ export default function App() {
                 </div>
               ) : (
                 <div>
-                  <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
+                  <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
                     <div className="font-bold">Rank & Player</div>
-                    <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
+                    {queueMode !== 'smart_ladder' && (
+                      <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
+                    )}
                     <div className="font-bold">Raw Win %</div>
                     <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                   </div>
@@ -1907,7 +2121,7 @@ export default function App() {
                       return (
                         <div
                           key={player.id}
-                          className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
+                          className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
                             player.calculatedRank === 1 
                               ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20' 
                               : player.calculatedRank === 2
@@ -1933,22 +2147,24 @@ export default function App() {
                             <div className="space-y-1 min-w-0 flex-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-extrabold text-sm text-gray-900 truncate">{player.name}</span>
-                                {player.calculatedRank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />}
+                                {player.calculatedRank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0"/>}
                               </div>
 
                               {partnerName && (
                                 <div className="text-[11px] font-semibold text-cyan-700 flex items-center gap-1 truncate">
-                                  <Link className="w-3 h-3 shrink-0" /> Partner: {partnerName}
+                                  <Link className="w-3 h-3 shrink-0"/> Partner: {partnerName}
                                 </div>
                               )}
                             </div>
                           </div>
 
-                          <div className="flex items-center md:justify-center">
-                            <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                              {courtOrLevelVal}
-                            </span>
-                          </div>
+                          {queueMode !== 'smart_ladder' && (
+                            <div className="flex items-center md:justify-center">
+                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                                {courtOrLevelVal}
+                              </span>
+                            </div>
+                          )}
 
                           <div className="space-y-1.5 md:col-span-1">
                             <div className="flex justify-between items-center text-xs">
@@ -1984,7 +2200,9 @@ export default function App() {
 
                             <div className="px-1">
                               <span className="text-[10px] text-gray-400 block uppercase font-bold">Time</span>
-                              <span className="text-cyan-700 font-bold font-mono">{formatDuration(player.timePlayedSec)}</span>
+                              <span className="text-cyan-700 font-bold font-mono">
+                                {formatDuration(player.timePlayedSec)}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -2002,14 +2220,14 @@ export default function App() {
                 onClick={() => window.print()}
                 className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 text-xs font-bold rounded-xl flex items-center gap-2 transition cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Print Summary
+                <Printer className="w-4 h-4"/> Print Summary
               </button>
               <button
                 onClick={handleSaveSummaryAsImage}
                 disabled={isSavingImage}
                 className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:bg-cyan-300 text-white text-xs font-bold rounded-xl flex items-center gap-2 transition cursor-pointer shadow-xs"
               >
-                <ImageIcon className="w-4 h-4" /> {isSavingImage ? 'Saving Image...' : 'Save as Image'}
+                <ImageIcon className="w-4 h-4"/> {isSavingImage ? 'Saving Image...' : 'Save as Image'}
               </button>
             </div>
             <button
@@ -2026,20 +2244,31 @@ export default function App() {
       <div className="max-w-7xl mx-auto mb-4 bg-white border border-gray-200 rounded-2xl p-3 flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 shadow-2xs">
         <div className="flex items-center gap-2 md:gap-3 flex-wrap w-full justify-start">
           <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
-            <GitBranch className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+            <GitBranch className="w-3.5 h-3.5 text-cyan-600 shrink-0"/>
             <label className="text-xs font-semibold text-gray-900 whitespace-nowrap">Match Mode:</label>
             <select
               value={queueMode}
-              onChange={(e) => setQueueMode(e.target.value)}
+              onChange={(e) => {
+                const nextMode = e.target.value;
+                setQueueMode(nextMode);
+                if (nextMode === 'smart_ladder') {
+                  const mid = Math.max(1, Math.ceil(totalLevelCount / 2));
+                  setDefaultCheckInLevel(mid);
+                } else if (totalLevelCount > 10) {
+                  setTotalLevelCount(10);
+                  if (defaultCheckInLevel > 10) setDefaultCheckInLevel(10);
+                }
+              }}
               className="bg-white border border-gray-200 text-cyan-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-cyan-500 shadow-2xs flex-1 sm:flex-initial truncate"
             >
+              <option value="smart_ladder">Court-Independent (Smart Queue + Ladder)</option>
               <option value="independent">Court-Independent (Level / Longest Wait)</option>
               <option value="dependent">Court-Dependent (Highest Court Priority & Ladder)</option>
             </select>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <LayoutGrid className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+            <LayoutGrid className="w-3.5 h-3.5 text-cyan-600 shrink-0"/>
             <label className="text-xs font-semibold text-gray-900">Courts:</label>
             <select
               value={totalCourtCount}
@@ -2054,23 +2283,26 @@ export default function App() {
             </select>
           </div>
 
-          {queueMode === 'independent' && (
+          {isIndependentCategory && (
             <div className="flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+              <Layers className="w-3.5 h-3.5 text-cyan-600 shrink-0"/>
               <label className="text-xs font-semibold text-gray-900">Levels:</label>
               <select
                 value={totalLevelCount}
                 onChange={(e) => {
                   const newLevelCount = parseInt(e.target.value, 10);
                   setTotalLevelCount(newLevelCount);
-                  if (defaultCheckInLevel > newLevelCount) {
+                  const newMid = Math.max(1, Math.ceil(newLevelCount / 2));
+                  if (queueMode === 'smart_ladder') {
+                    setDefaultCheckInLevel(newMid);
+                  } else if (defaultCheckInLevel > newLevelCount) {
                     setDefaultCheckInLevel(newLevelCount);
                   }
                   setRoster(prev => prev.map(p => p.level > newLevelCount ? { ...p, level: newLevelCount } : p));
                 }}
                 className="bg-white border border-gray-200 text-cyan-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-cyan-500 shadow-2xs"
               >
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                {Array.from({ length: maxAllowedLevels }, (_, i) => i + 1).map((num) => (
                   <option key={num} value={num}>
                     {num} {num === 1 ? 'Level' : 'Levels'}
                   </option>
@@ -2079,21 +2311,29 @@ export default function App() {
             </div>
           )}
 
-          {queueMode === 'independent' && (
+          {isIndependentCategory && (
             <div className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <label className="text-xs font-semibold text-gray-900">Starting Level:</label>
-              <select
-                value={defaultCheckInLevel}
-                onChange={(e) => setDefaultCheckInLevel(parseInt(e.target.value, 10))}
-                className="bg-white border border-gray-200 text-amber-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
-              >
-                {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((num) => (
-                  <option key={`start-lvl-${num}`} value={num}>
-                    Level {num}
-                  </option>
-                ))}
-              </select>
+              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0"/>
+              <label className="text-xs font-semibold text-gray-900">
+                {queueMode === 'smart_ladder' ? 'Start Level (Middle):' : 'Starting Level:'}
+              </label>
+              {queueMode === 'smart_ladder' ? (
+                <span className={`px-2.5 py-1 rounded-lg font-extrabold text-xs border shadow-2xs ${getCourtLevelBadgeStyle(middleLevel)}`}>
+                  Level {middleLevel} of {totalLevelCount}
+                </span>
+              ) : (
+                <select
+                  value={defaultCheckInLevel}
+                  onChange={(e) => setDefaultCheckInLevel(parseInt(e.target.value, 10))}
+                  className="bg-white border border-gray-200 text-amber-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
+                >
+                  {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((num) => (
+                    <option key={`start-lvl-${num}`} value={num}>
+                      Level {num}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
         </div>
@@ -2108,7 +2348,7 @@ export default function App() {
             }`}
             title="Saved Session Snapshots"
           >
-            <Trophy className="w-4 h-4" /> Event History
+            <Trophy className="w-4 h-4"/> Event History
           </button>
 
           <button
@@ -2120,7 +2360,7 @@ export default function App() {
             }`}
             title="Courts, upcoming matches and live standings"
           >
-            <Activity className="w-4 h-4" /> Live Match View
+            <Activity className="w-4 h-4"/> Live Match View
           </button>
 
           <button
@@ -2128,7 +2368,7 @@ export default function App() {
             className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer border shadow-2xs bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
             title="Show a QR code for the spectator view"
           >
-            <QrCode className="w-4 h-4" /> Live QR
+            <QrCode className="w-4 h-4"/> Live QR
           </button>
         </div>
       </div>
@@ -2141,7 +2381,7 @@ export default function App() {
             activeTab === 'courts' ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-900/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
         >
-          <LayoutGrid className="w-4 h-4" /> Courts & Queues
+          <LayoutGrid className="w-4 h-4"/> Courts & Queues
         </button>
         <button
           onClick={() => setActiveTab('players')}
@@ -2149,7 +2389,7 @@ export default function App() {
             activeTab === 'players' ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-900/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
         >
-          <Users className="w-4 h-4" /> Players Roster
+          <Users className="w-4 h-4"/> Players Roster
         </button>
         <button
           onClick={() => setActiveTab('leaderboard')}
@@ -2157,7 +2397,7 @@ export default function App() {
             activeTab === 'leaderboard' ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-900/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
         >
-          <Trophy className="w-4 h-4" /> Leaderboard
+          <Trophy className="w-4 h-4"/> Leaderboard
         </button>
         <button
           onClick={() => setActiveTab('searchPlayer')}
@@ -2165,7 +2405,7 @@ export default function App() {
             activeTab === 'searchPlayer' ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-900/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
         >
-          <Search className="w-4 h-4" /> Player Lookup
+          <Search className="w-4 h-4"/> Player Lookup
         </button>
         <button
           onClick={() => setActiveTab('matchLogs')}
@@ -2173,7 +2413,7 @@ export default function App() {
             activeTab === 'matchLogs' ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-900/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
         >
-          <History className="w-4 h-4" /> Match Logs
+          <History className="w-4 h-4"/> Match Logs
         </button>
       </div>
 
@@ -2183,18 +2423,22 @@ export default function App() {
         {/* TAB 1: COURTS AND QUEUES */}
         {activeTab === 'courts' && (
           <div className="space-y-8 animate-in fade-in duration-200">
-            {queueMode === 'independent' && (
+            {isIndependentCategory && (
               <div className="bg-gray-50 border border-gray-200 rounded-3xl p-4 md:p-6 shadow-2xs relative overflow-hidden">
                 <div className="flex items-center justify-between mb-5 pb-3 border-b border-gray-200 relative z-10">
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 bg-cyan-50 border border-cyan-200 rounded-xl text-cyan-600 shrink-0">
-                      <Sparkles className="w-5 h-5" />
+                      <Sparkles className="w-5 h-5"/>
                     </div>
                     <div>
                       <h2 className="text-sm md:text-base font-extrabold tracking-wide uppercase text-gray-900">
                         Possible Next Matches
                       </h2>
-                      <p className="text-gray-500 text-[11px]">Top priority matches ready to be pulled onto the next available court across all levels</p>
+                      <p className="text-gray-500 text-[11px]">
+                        {queueMode === 'smart_ladder'
+                          ? 'Anchor = longest wait (higher level breaks ties) + next 3 players nearest in ladder level'
+                          : 'Top priority matches ready to be pulled onto the next available court across all levels'}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -2208,7 +2452,11 @@ export default function App() {
                       return (
                         <div className="bg-white border border-gray-200 rounded-2xl p-6 text-center flex flex-col justify-center min-h-[110px]">
                           <span className="text-xs font-bold text-gray-700">Queues are gathering players</span>
-                          <span className="text-[11px] text-gray-400 italic mt-1">Waiting for at least 4 checked-in players of the same level to form matches</span>
+                          <span className="text-[11px] text-gray-400 italic mt-1">
+                            {queueMode === 'smart_ladder'
+                              ? 'Waiting for at least 4 checked-in players in the queue to form a match'
+                              : 'Waiting for at least 4 checked-in players of the same level to form matches'}
+                          </span>
                         </div>
                       );
                     }
@@ -2228,7 +2476,7 @@ export default function App() {
                                   {index === 0 ? 'Top Priority Queue' : `Priority #${index + 1}`}
                                 </span>
                                 <span className={`text-xs font-black px-3 py-1 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(level)}`}>
-                                  Level {level}
+                                  {queueMode === 'smart_ladder' ? `Avg Level ${level}` : `Level ${level}`}
                                 </span>
                               </div>
 
@@ -2237,11 +2485,22 @@ export default function App() {
                                   <span className="text-[10px] font-black tracking-wider text-cyan-700 uppercase mb-2 flex items-center gap-1">
                                     <div className="w-1.5 h-1.5 rounded-full bg-cyan-500" /> Team A
                                   </span>
-                                  <div className="space-y-1">
+                                  <div className="space-y-1.5">
                                     {matchData.teamA.map((p) => (
-                                      <div key={p.id} className="text-xs font-bold text-gray-800 flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-gray-200">
-                                        <span className="truncate">{p.name}</span>
-                                        {p.partnerId && <span className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono border border-amber-200 shrink-0 ml-1">Linked</span>}
+                                      <div key={p.id}>
+                                        <div
+                                          onClick={(e) => togglePlayerInspection(p.id, e)}
+                                          title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                          className="text-xs font-bold text-gray-800 flex items-center justify-between bg-white px-2.5 py-2 rounded-lg border border-gray-200 gap-2 cursor-pointer"
+                                        >
+                                          <span className="leading-snug break-words min-w-0 flex-1">{p.name}</span>
+                                          {p.partnerId && (
+                                            <span className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono border border-amber-200 shrink-0">
+                                              Linked
+                                            </span>
+                                          )}
+                                        </div>
+                                        {renderPlayerTooltipBadge(p)}
                                       </div>
                                     ))}
                                   </div>
@@ -2251,11 +2510,22 @@ export default function App() {
                                   <span className="text-[10px] font-black tracking-wider text-rose-700 uppercase mb-2 flex items-center gap-1">
                                     <div className="w-1.5 h-1.5 rounded-full bg-rose-500" /> Team B
                                   </span>
-                                  <div className="space-y-1">
+                                  <div className="space-y-1.5">
                                     {matchData.teamB.map((p) => (
-                                      <div key={p.id} className="text-xs font-bold text-gray-800 flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-gray-200">
-                                        <span className="truncate">{p.name}</span>
-                                        {p.partnerId && <span className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono border border-amber-200 shrink-0 ml-1">Linked</span>}
+                                      <div key={p.id}>
+                                        <div
+                                          onClick={(e) => togglePlayerInspection(p.id, e)}
+                                          title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                          className="text-xs font-bold text-gray-800 flex items-center justify-between bg-white px-2.5 py-2 rounded-lg border border-gray-200 gap-2 cursor-pointer"
+                                        >
+                                          <span className="leading-snug break-words min-w-0 flex-1">{p.name}</span>
+                                          {p.partnerId && (
+                                            <span className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono border border-amber-200 shrink-0">
+                                              Linked
+                                            </span>
+                                          )}
+                                        </div>
+                                        {renderPlayerTooltipBadge(p)}
                                       </div>
                                     ))}
                                   </div>
@@ -2275,7 +2545,7 @@ export default function App() {
             <div className="space-y-4">
               <div className="flex justify-between items-center">
                 <h2 className="text-base md:text-lg font-black uppercase tracking-wider text-gray-900 flex items-center gap-2">
-                  <LayoutGrid className="w-5 h-5 text-cyan-600" /> Active Courts ({courts.length})
+                  <LayoutGrid className="w-5 h-5 text-cyan-600"/> Active Courts ({courts.length})
                 </h2>
               </div>
 
@@ -2303,7 +2573,7 @@ export default function App() {
                                 onClick={() => handleSaveCourtName(court.id)}
                                 className="p-1 bg-cyan-600 text-white rounded-lg hover:bg-cyan-500 cursor-pointer"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Check className="w-3.5 h-3.5"/>
                               </button>
                             </div>
                           ) : (
@@ -2317,7 +2587,7 @@ export default function App() {
                                 className="opacity-100 group-hover:opacity-100 text-gray-400 hover:text-cyan-600 transition cursor-pointer"
                                 title="Edit Court Name"
                               >
-                                <Edit2 className="w-3 h-3" />
+                                <Edit2 className="w-3 h-3"/>
                               </button>
                             </div>
                           )}
@@ -2330,7 +2600,7 @@ export default function App() {
                               className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer shadow-2xs"
                               title="Announce Match Players"
                             >
-                              <Volume2 className="w-3.5 h-3.5" /> Announce
+                              <Volume2 className="w-3.5 h-3.5"/> Announce
                             </button>
                           )}
 
@@ -2348,16 +2618,16 @@ export default function App() {
 
                       {court.isLive ? (
                         <div className="space-y-4 my-auto">
-                          {queueMode === 'independent' && (
+                          {isIndependentCategory && (
                             <div className="flex justify-center mb-2">
                               <span className={`text-xs font-black px-3 py-1 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(court.level || 1)}`}>
-                                Level {court.level || 1} Match
+                                {queueMode === 'smart_ladder' ? `Ladder Match (Avg Lvl ${court.level || middleLevel})` : `Level ${court.level || 1} Match`}
                               </span>
                             </div>
                           )}
 
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="bg-cyan-50/50 border border-cyan-200/80 rounded-2xl p-3.5 flex flex-col justify-between">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="bg-cyan-50/50 border border-cyan-200/80 rounded-2xl p-3 flex flex-col justify-between">
                               <div className="flex justify-between items-center mb-2">
                                 <span className="text-[10px] font-black tracking-wider uppercase text-cyan-700">Team A</span>
                                 {court.firstServe === 'A' && (
@@ -2366,14 +2636,21 @@ export default function App() {
                               </div>
                               <div className="space-y-1.5">
                                 {court.teamA.map((p) => (
-                                  <div key={p.id} className="text-xs font-bold text-gray-900 bg-white px-3 py-2 rounded-xl border border-cyan-100 shadow-2xs truncate">
-                                    {p.name}
+                                  <div key={p.id}>
+                                    <div
+                                      onClick={(e) => togglePlayerInspection(p.id, e)}
+                                      title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                      className="text-xs sm:text-sm font-bold text-gray-900 bg-white px-3 py-2 rounded-xl border border-cyan-100 shadow-2xs leading-snug break-words cursor-pointer"
+                                    >
+                                      {p.name}
+                                    </div>
+                                    {renderPlayerTooltipBadge(p)}
                                   </div>
                                 ))}
                               </div>
                             </div>
 
-                            <div className="bg-rose-50/50 border border-rose-200/80 rounded-2xl p-3.5 flex flex-col justify-between">
+                            <div className="bg-rose-50/50 border border-rose-200/80 rounded-2xl p-3 flex flex-col justify-between">
                               <div className="flex justify-between items-center mb-2">
                                 <span className="text-[10px] font-black tracking-wider uppercase text-rose-700">Team B</span>
                                 {court.firstServe === 'B' && (
@@ -2382,8 +2659,15 @@ export default function App() {
                               </div>
                               <div className="space-y-1.5">
                                 {court.teamB.map((p) => (
-                                  <div key={p.id} className="text-xs font-bold text-gray-900 bg-white px-3 py-2 rounded-xl border border-rose-100 shadow-2xs truncate">
-                                    {p.name}
+                                  <div key={p.id}>
+                                    <div
+                                      onClick={(e) => togglePlayerInspection(p.id, e)}
+                                      title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                      className="text-xs sm:text-sm font-bold text-gray-900 bg-white px-3 py-2 rounded-xl border border-rose-100 shadow-2xs leading-snug break-words cursor-pointer"
+                                    >
+                                      {p.name}
+                                    </div>
+                                    {renderPlayerTooltipBadge(p)}
                                   </div>
                                 ))}
                               </div>
@@ -2403,13 +2687,13 @@ export default function App() {
                                 onClick={() => handleFinishMatch(court.id, 'A')}
                                 className="py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
                               >
-                                <CheckCircle2 className="w-4 h-4" /> Team A Wins
+                                <CheckCircle2 className="w-4 h-4"/> Team A Wins
                               </button>
                               <button
                                 onClick={() => handleFinishMatch(court.id, 'B')}
                                 className="py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
                               >
-                                <CheckCircle2 className="w-4 h-4" /> Team B Wins
+                                <CheckCircle2 className="w-4 h-4"/> Team B Wins
                               </button>
                             </div>
                           </div>
@@ -2417,7 +2701,7 @@ export default function App() {
                       ) : (
                         <div className="py-8 text-center my-auto space-y-4">
                           <div className="w-14 h-14 rounded-2xl bg-gray-50 border border-gray-200 flex items-center justify-center mx-auto text-gray-400">
-                            <Play className="w-6 h-6 ml-0.5" />
+                            <Play className="w-6 h-6 ml-0.5"/>
                           </div>
                           <div>
                             <span className="text-xs font-bold text-gray-700 block">Court is ready for next match</span>
@@ -2427,7 +2711,7 @@ export default function App() {
                             onClick={() => generateMatchForCourt(court.id)}
                             className="w-full py-3 bg-cyan-600 hover:bg-cyan-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer shadow-md shadow-cyan-950/10 flex items-center justify-center gap-2"
                           >
-                            <Play className="w-3.5 h-3.5 fill-current" /> Start Match on {court.name}
+                            <Play className="w-3.5 h-3.5 fill-current"/> Start Match on {court.name}
                           </button>
                         </div>
                       )}
@@ -2437,11 +2721,75 @@ export default function App() {
               </div>
             </div>
 
-            {/* QUEUES SECTION */}
+            {/* QUEUES SECTION: 1 ROW PER PLAYER, FIXED LEVEL & WAITING TIME COLUMNS */}
+            {queueMode === 'smart_ladder' && (
+              <div className="space-y-4 pt-4 border-t border-gray-200">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                  <div>
+                    <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
+                      <ListOrdered className="w-5 h-5 text-cyan-600"/> Smart Queue ({smartLadderQueueDisplay.length} Waiting)
+                    </h2>
+                    <p className="text-xs text-gray-500">
+                      1 row per waiting player, ordered from highest level to lowest level.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 shadow-2xs">
+                  {smartLadderQueueDisplay.length === 0 ? (
+                    <p className="text-xs text-gray-400 italic py-6 text-center">No players currently waiting in the queue.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <div className="min-w-[440px] space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                        <div className="flex items-center justify-between px-4 py-1 text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                          <span className="flex-1 min-w-0">Player</span>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="w-20 text-center">Level</span>
+                            <span className="w-24 text-center">Waiting Time</span>
+                          </div>
+                        </div>
+
+                        {smartLadderQueueDisplay.map((player, idx) => (
+                          <div
+                            key={player.id}
+                            className="flex items-center justify-between px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-xs gap-3 shadow-2xs"
+                          >
+                            <div className="flex items-center gap-2.5 truncate min-w-0 flex-1">
+                              <span className="font-black shrink-0 text-gray-400 w-7">
+                                #{idx + 1}
+                              </span>
+                              <span className="font-bold text-gray-900 truncate flex items-center gap-1.5 min-w-0">
+                                <span className="truncate">{player.name}</span>
+                                {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3 shrink-0">
+                              <div className="w-20 flex justify-center shrink-0">
+                                <span className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg border shadow-2xs inline-block text-center min-w-[64px] ${getCourtLevelBadgeStyle(player.level)}`}>
+                                  Lvl {player.level}
+                                </span>
+                              </div>
+                              <div className="w-24 flex justify-center shrink-0">
+                                <span className="text-[11px] font-mono text-gray-600 font-semibold bg-gray-100 border border-gray-200 px-2 py-0.5 rounded flex items-center justify-center gap-1 w-full">
+                                  <Clock className="w-3 h-3 text-cyan-600 shrink-0"/> {formatWaitTime(player.checkedInAt)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* QUEUES SECTION: PER-LEVEL QUEUES FOR STANDARD INDEPENDENT */}
             {queueMode === 'independent' && (
                 <div className="space-y-4 pt-4 border-t border-gray-200">
                   <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
-                    <Layers className="w-5 h-5 text-cyan-600" /> Level Queues (Waiting Lists)
+                    <Layers className="w-5 h-5 text-cyan-600"/> Level Queues (Waiting Lists)
                   </h2>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -2469,12 +2817,12 @@ export default function App() {
                                       <span className="font-bold text-gray-400 shrink-0">#{idx + 1}</span>
                                       <span className="font-bold text-gray-800 truncate flex items-center gap-1 min-w-0">
                                         <span className="truncate">{player.name}</span> 
-                                        {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner" />}
+                                        {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-2 shrink-0">
                                       <span className="text-[11px] font-mono text-cyan-700 font-semibold bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded flex items-center gap-1">
-                                        <Trophy className="w-3 h-3 text-cyan-500 inline" /> {player.gamesPlayed}G
+                                        <Trophy className="w-3 h-3 text-cyan-500 inline"/> {player.gamesPlayed}G
                                       </span>
                                     </div>
                                   </div>
@@ -2498,14 +2846,14 @@ export default function App() {
               <div>
                 <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
                   <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                    <UserPlus className="w-5 h-5 text-cyan-600" /> Add Player
+                    <UserPlus className="w-5 h-5 text-cyan-600"/> Add Player
                   </h2>
                   <button
                     type="button"
                     onClick={() => setShowImportModal(true)}
                     className="bg-gray-200 hover:bg-gray-300 text-gray-700 text-xs font-bold px-3 py-1.5 rounded-xl transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
                   >
-                    <Upload className="w-3.5 h-3.5" /> Import List
+                    <Upload className="w-3.5 h-3.5"/> Import List
                   </button>
                 </div>
 
@@ -2526,7 +2874,7 @@ export default function App() {
                     </button>
                   </div>
                   <div className="text-[11px] text-gray-500 font-medium">
-                    New players will check into <strong className="text-amber-600">Level {defaultCheckInLevel}</strong> by default.
+                    New players will check into <strong className="text-amber-600">Level {effectiveDefaultLevel}</strong>{queueMode === 'smart_ladder' ? ' (middle level)' : ''} by default.
                   </div>
                 </form>
               </div>
@@ -2535,7 +2883,7 @@ export default function App() {
             <div className="bg-gray-50 border border-gray-200 rounded-2xl p-5 flex flex-col justify-between shadow-2xs">
               <div>
                 <h2 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-                  <Link className="w-5 h-5 text-amber-500" /> Set Fixed Partner
+                  <Link className="w-5 h-5 text-amber-500"/> Set Fixed Partner
                 </h2>
 
                 <form onSubmit={handleLinkPartners} className="space-y-3">
@@ -2593,14 +2941,14 @@ export default function App() {
             <div className="md:col-span-3 bg-gray-50 border border-gray-200 rounded-2xl p-5 shadow-2xs">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-gray-200">
                 <div className="flex items-center gap-2">
-                  <UserCheck className="w-5 h-5 text-emerald-600" />
+                  <UserCheck className="w-5 h-5 text-emerald-600"/>
                   <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">
                     Checked-In Players ({roster.filter(p => p.isCheckedIn).length})
                   </h2>
                 </div>
 
                 <div className="relative w-full sm:w-64">
-                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2"/>
                   <input
                     type="text"
                     placeholder="Search checked-in..."
@@ -2629,6 +2977,15 @@ export default function App() {
                           if (queueMode === 'dependent') {
                             const courtQueue = getQueueForCourtDependent(targetCourt.id);
                             replacementCandidate = courtQueue.find(p => p.id !== playerId && !activeCourtPlayerIds.has(p.id) && p.level === player.level) || courtQueue.find(p => p.id !== playerId && !activeCourtPlayerIds.has(p.id));
+                          } else if (queueMode === 'smart_ladder') {
+                            replacementCandidate = [...unifiedSmartQueue]
+                              .filter(p => p.id !== playerId && !activeCourtPlayerIds.has(p.id))
+                              .sort((a, b) => {
+                                const distA = Math.abs(a.level - player.level);
+                                const distB = Math.abs(b.level - player.level);
+                                if (distA !== distB) return distA - distB;
+                                return (a.checkedInAt || 0) - (b.checkedInAt || 0);
+                              })[0];
                           } else {
                             const levelQueue = getQueueForLevelIndependent(targetCourt.level || player.level);
                             replacementCandidate = levelQueue.find(p => p.id !== playerId && !activeCourtPlayerIds.has(p.id));
@@ -2654,14 +3011,16 @@ export default function App() {
                               <span className="font-extrabold text-sm text-gray-900 truncate">{player.name}</span>
                               {partnerName && (
                                 <span className="text-[11px] text-cyan-700 font-semibold flex items-center gap-1 bg-cyan-50 px-2 py-0.5 rounded-md border border-cyan-100 truncate">
-                                  <Link className="w-3 h-3 shrink-0" /> Partner: {partnerName}
+                                  <Link className="w-3 h-3 shrink-0"/> Partner: {partnerName}
                                 </span>
                               )}
                             </div>
                             <div className="text-xs font-semibold text-gray-500 flex items-center gap-2 flex-wrap">
                               <span>W/L: <strong className="text-emerald-600">{player.wins}W</strong>-<strong className="text-rose-600">{player.losses}L</strong></span>
                               <span>•</span>
-                              <span>Level: <strong className="text-cyan-700">{player.level}</strong></span>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${getCourtLevelBadgeStyle(player.level)}`}>
+                                Lvl {player.level}
+                              </span>
                             </div>
                           </div>
 
@@ -2691,7 +3050,7 @@ export default function App() {
                                 onClick={() => handleCheckoutPlayer(player.id)}
                                 className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl transition cursor-pointer text-xs font-bold border border-rose-200 flex items-center gap-1"
                               >
-                                <UserX className="w-3.5 h-3.5" /> Check Out
+                                <UserX className="w-3.5 h-3.5"/> Check Out
                               </button>
                             </div>
                           </div>
@@ -2706,14 +3065,14 @@ export default function App() {
             <div className="md:col-span-3 bg-gray-50 border border-gray-200 rounded-2xl p-5 shadow-2xs">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-gray-200">
                 <div className="flex items-center gap-2">
-                  <Users className="w-5 h-5 text-cyan-600" />
+                  <Users className="w-5 h-5 text-cyan-600"/>
                   <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">
                     Available Player Pool ({roster.filter(p => !p.isCheckedIn).length})
                   </h2>
                 </div>
 
                 <div className="relative w-full sm:w-64">
-                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2"/>
                   <input
                     type="text"
                     placeholder="Search player pool..."
@@ -2740,7 +3099,7 @@ export default function App() {
                               <span className="font-extrabold text-sm text-gray-900 truncate">{player.name}</span>
                               {partnerName && (
                                 <span className="text-[11px] text-cyan-700 font-semibold flex items-center gap-1 bg-cyan-50 px-2 py-0.5 rounded-md border border-cyan-100 truncate">
-                                  <Link className="w-3 h-3 shrink-0" /> Partner: {partnerName}
+                                  <Link className="w-3 h-3 shrink-0"/> Partner: {partnerName}
                                 </span>
                               )}
                             </div>
@@ -2749,7 +3108,9 @@ export default function App() {
                               <span>•</span>
                               <span>W/L: <strong className="text-emerald-600">{player.wins}W</strong>-<strong className="text-rose-600">{player.losses}L</strong></span>
                               <span>•</span>
-                              <span>Level: <strong className="text-cyan-700">{player.level}</strong></span>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${getCourtLevelBadgeStyle(player.level)}`}>
+                                Lvl {player.level}
+                              </span>
                             </div>
                           </div>
 
@@ -2769,7 +3130,7 @@ export default function App() {
                                 onClick={() => handleToggleCheckIn(player.id)}
                                 className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
                               >
-                                <UserPlus className="w-3.5 h-3.5" /> Check In
+                                <UserPlus className="w-3.5 h-3.5"/> Check In
                               </button>
                             </div>
 
@@ -2778,7 +3139,7 @@ export default function App() {
                               className="p-1.5 bg-gray-50 hover:bg-rose-50 text-gray-400 hover:text-rose-600 rounded-xl border border-gray-200 hover:border-rose-200 transition cursor-pointer"
                               title="Delete Player"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-4 h-4"/>
                             </button>
                           </div>
                         </div>
@@ -2803,16 +3164,23 @@ export default function App() {
 
             <div className="bg-gray-50 border border-gray-200 rounded-2xl p-5 shadow-2xs">
               <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-4 mb-6">
-                <div className="flex items-center gap-2">
-                  <Trophy className="w-5 h-5 text-amber-500" />
-                  <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">
-                    Rankings & Standings
-                  </h2>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-amber-500"/>
+                    <h2 className="text-base font-bold text-gray-900 uppercase tracking-wide">
+                      Rankings & Standings
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    {queueMode === 'smart_ladder'
+                      ? 'Ranked by Wilson score lower bound + Strength of Schedule, H2H, and Level.'
+                      : 'Ranked by Rating Score (Win/Loss %, Games Played volume, Strength of Schedule, H2H, and Level).'}
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="relative flex-1 sm:flex-initial">
-                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2"/>
                     <input
                       type="text"
                       placeholder="Search player..."
@@ -2840,9 +3208,11 @@ export default function App() {
                   </div>
                 ) : (
                   <div>
-                    <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
+                    <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
                       <div className="font-bold">Rank & Player</div>
-                      <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
+                      {queueMode !== 'smart_ladder' && (
+                        <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
+                      )}
                       <div className="font-bold">Raw Win %</div>
                       <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                     </div>
@@ -2856,7 +3226,7 @@ export default function App() {
                         return (
                           <div
                             key={`lb-${player.id}`}
-                            className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
+                            className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
                               player.calculatedRank === 1 
                                 ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20' 
                                 : player.calculatedRank === 2
@@ -2882,22 +3252,29 @@ export default function App() {
                               <div className="space-y-1 min-w-0 flex-1">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-extrabold text-sm text-gray-900 truncate">{player.name}</span>
-                                  {player.calculatedRank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />}
+                                  {player.calculatedRank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0"/>}
+                                  {!player.isQualified && (
+                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 border border-gray-200">
+                                      Provisional
+                                    </span>
+                                  )}
                                 </div>
 
                                 {partnerName && (
                                   <div className="text-[11px] font-semibold text-cyan-700 flex items-center gap-1 truncate">
-                                    <Link className="w-3 h-3 shrink-0" /> Partner: {partnerName}
+                                    <Link className="w-3 h-3 shrink-0"/> Partner: {partnerName}
                                   </div>
                                 )}
                               </div>
                             </div>
 
-                            <div className="flex items-center md:justify-center">
-                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                                {courtOrLevelVal}
-                              </span>
-                            </div>
+                            {queueMode !== 'smart_ladder' && (
+                              <div className="flex items-center md:justify-center">
+                                <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                                  {courtOrLevelVal}
+                                </span>
+                              </div>
+                            )}
 
                             <div className="space-y-1.5 md:col-span-1">
                               <div className="flex justify-between items-center text-xs">
@@ -2932,9 +3309,9 @@ export default function App() {
                               </div>
 
                               <div className="px-1">
-                                <span className="text-[10px] text-gray-400 block uppercase font-bold">Avg Wait</span>
+                                <span className="text-[10px] text-gray-400 block uppercase font-bold">Played Time</span>
                                 <span className="text-cyan-700 font-bold font-mono">
-                                  {formatDuration(player.avgWaitTimeSec || 0)}
+                                  {formatDuration(player.timePlayedSec)}
                                 </span>
                               </div>
                             </div>
@@ -2954,14 +3331,14 @@ export default function App() {
           <div className="space-y-6 animate-in fade-in duration-200">
             <div className="bg-gray-50 border border-gray-200 rounded-2xl p-5 shadow-2xs">
               <div className="flex items-center gap-3 mb-4">
-                <Search className="w-6 h-6 text-cyan-600" />
+                <Search className="w-6 h-6 text-cyan-600"/>
                 <h2 className="text-lg font-bold text-gray-900 uppercase tracking-wide">
                   Player Matches
                 </h2>
               </div>
 
               <div className="relative max-w-xl">
-                <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2"/>
                 <input
                   type="text"
                   placeholder="Type player name (e.g. Alex Rivera)..."
@@ -2986,7 +3363,7 @@ export default function App() {
                           <h3 className="text-lg font-extrabold text-gray-900">{searchedPlayerMatches.player.name}</h3>
                           {searchedPlayerMatches.player.partnerId && (
                             <span className="text-xs text-cyan-700 bg-cyan-50 border border-cyan-200 px-2.5 py-0.5 rounded-md font-semibold flex items-center gap-1">
-                              <Link className="w-3 h-3" /> Fixed Partner: {getPartnerName(searchedPlayerMatches.player.partnerId)}
+                              <Link className="w-3 h-3"/> Fixed Partner: {getPartnerName(searchedPlayerMatches.player.partnerId)}
                             </span>
                           )}
                         </div>
@@ -2995,7 +3372,7 @@ export default function App() {
                           <span>•</span>
                           <span>Record: <strong className="text-emerald-600">{searchedPlayerMatches.player.wins}W</strong> - <strong className="text-rose-600">{searchedPlayerMatches.player.losses}L</strong></span>
                           <span>•</span>
-                          <span>{queueMode === 'independent' ? 'Level:' : 'Court:'} <strong className="text-cyan-700">{searchedPlayerMatches.player.level}</strong></span>
+                          <span>{isIndependentCategory ? 'Level:' : 'Court:'} <strong className="text-cyan-700">{isIndependentCategory ? searchedPlayerMatches.player.level : searchedPlayerMatches.player.assignedCourt}</strong></span>
                         </div>
                       </div>
                       <div className="bg-cyan-50 border border-cyan-200 px-4 py-2 rounded-xl text-center">
@@ -3064,7 +3441,7 @@ export default function App() {
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 pb-4 border-b border-gray-200">
               <div>
                 <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                  <History className="w-5 h-5 text-cyan-600" /> Match History Logs
+                  <History className="w-5 h-5 text-cyan-600"/> Match History Logs
                 </h2>
                 <p className="text-gray-500 text-xs mt-1">
                   All recorded matches for this session. You can swap match winners if a score was logged incorrectly.
@@ -3129,7 +3506,7 @@ export default function App() {
                           className="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 cursor-pointer shadow-xs"
                           title="Swap Winner"
                         >
-                          <Repeat className="w-3.5 h-3.5" /> Swap Winner 
+                          <Repeat className="w-3.5 h-3.5"/> Swap Winner 
                         </button>
                       </div>
                     </div>
@@ -3145,7 +3522,7 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-200">
               <div>
                 <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                  <Activity className="w-5 h-5 text-cyan-600" /> Live Match View
+                  <Activity className="w-5 h-5 text-cyan-600"/> Live Match View
                 </h2>
                 <p className="text-gray-500 text-xs mt-1">
                   {sessionActive ? 'Session in progress' : 'No active session'} • {totalMatches} matches played
@@ -3160,13 +3537,13 @@ export default function App() {
             {/* ON COURT NOW */}
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <CircleDot className="w-4 h-4 text-cyan-600" />
+                <CircleDot className="w-4 h-4 text-cyan-600"/>
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-500">On Court Now</h3>
               </div>
 
               {liveCourts.length === 0 ? (
                 <div className="bg-white border border-gray-200 rounded-2xl p-8 text-center">
-                  <Clock className="w-7 h-7 text-gray-300 mx-auto mb-2" />
+                  <Clock className="w-7 h-7 text-gray-300 mx-auto mb-2"/>
                   <div className="text-sm font-bold text-gray-700">No live matches right now</div>
                   <div className="text-xs text-gray-400 mt-1">Matches appear here the moment they start on a court.</div>
                 </div>
@@ -3205,11 +3582,15 @@ export default function App() {
                             </div>
                             <div className="space-y-2">
                               {team.map(p => (
-                                <div
-                                  key={p.id}
-                                  className="bg-white border border-gray-200 rounded-xl px-4 py-3 font-extrabold text-sm text-gray-900 shadow-2xs truncate"
-                                >
-                                  {p.name}
+                                <div key={p.id}>
+                                  <div
+                                    onClick={(e) => togglePlayerInspection(p.id, e)}
+                                    title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                    className="bg-white border border-gray-200 rounded-xl px-4 py-3 font-extrabold text-sm text-gray-900 shadow-2xs leading-snug break-words cursor-pointer"
+                                  >
+                                    {p.name}
+                                  </div>
+                                  {renderPlayerTooltipBadge(p)}
                                 </div>
                               ))}
                             </div>
@@ -3225,7 +3606,7 @@ export default function App() {
             {/* UP NEXT */}
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <ListOrdered className="w-4 h-4 text-amber-500" />
+                <ListOrdered className="w-4 h-4 text-amber-500"/>
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-500">Up Next</h3>
               </div>
 
@@ -3258,11 +3639,15 @@ export default function App() {
                             </div>
                             <div className="space-y-2">
                               {team.map(p => (
-                                <div
-                                  key={p.id}
-                                  className="bg-white border border-gray-200 rounded-xl px-4 py-3 font-extrabold text-sm text-gray-900 shadow-2xs truncate"
-                                >
-                                  {p.name}
+                                <div key={p.id}>
+                                  <div
+                                    onClick={(e) => togglePlayerInspection(p.id, e)}
+                                    title={`Level ${p.level}${p.partnerId ? ' • Linked Partner' : ''}`}
+                                    className="bg-white border border-gray-200 rounded-xl px-4 py-3 font-extrabold text-sm text-gray-900 shadow-2xs leading-snug break-words cursor-pointer"
+                                  >
+                                    {p.name}
+                                  </div>
+                                  {renderPlayerTooltipBadge(p)}
                                 </div>
                               ))}
                             </div>
@@ -3283,7 +3668,7 @@ export default function App() {
             {/* CURRENT LEADERBOARD */}
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <Trophy className="w-4 h-4 text-amber-500" />
+                <Trophy className="w-4 h-4 text-amber-500"/>
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-500">Current Leaderboard</h3>
               </div>
 
@@ -3293,9 +3678,9 @@ export default function App() {
                 </div>
               ) : (
                 <div>
-                  <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
+                  <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
                     <div className="font-bold">Rank & Player</div>
-                    <div className="text-center font-bold">Level</div>
+                    {queueMode !== 'smart_ladder' && <div className="text-center font-bold">Level</div>}
                     <div className="font-bold">Raw Win %</div>
                     <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                   </div>
@@ -3308,7 +3693,7 @@ export default function App() {
                       return (
                         <div
                           key={p.id}
-                          className={`bg-white border rounded-2xl p-4 shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 ${
+                          className={`bg-white border rounded-2xl p-4 shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 ${
                             rank === 1
                               ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20'
                               : rank === 2
@@ -3329,15 +3714,17 @@ export default function App() {
                             </div>
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               <span className="font-extrabold text-sm text-gray-900 truncate">{p.name}</span>
-                              {rank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />}
+                              {rank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0"/>}
                             </div>
                           </div>
 
-                          <div className="flex items-center md:justify-center">
-                            <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
-                              {p.level}
-                            </span>
-                          </div>
+                          {queueMode !== 'smart_ladder' && (
+                            <div className="flex items-center md:justify-center">
+                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
+                                {p.level}
+                              </span>
+                            </div>
+                          )}
 
                           <div className="space-y-1.5 md:col-span-1">
                             <span className="font-extrabold text-amber-600 text-xs">{rawWinRatePercent}%</span>
@@ -3367,8 +3754,8 @@ export default function App() {
                               <span className="text-purple-600 font-bold">{p.scheduleStrength || 0}%</span>
                             </div>
                             <div className="px-1">
-                              <span className="text-[10px] text-gray-400 block uppercase font-bold">Time</span>
-                              <span className="text-cyan-700 font-bold font-mono">{formatDuration(p.timePlayedSec || 0)}</span>
+                              <span className="text-[10px] text-gray-400 block uppercase font-bold">Rating Pts</span>
+                              <span className="text-cyan-700 font-bold font-mono">{Math.round((p.finalScore || 0) * 1000)}</span>
                             </div>
                           </div>
                         </div>
@@ -3387,7 +3774,7 @@ export default function App() {
             <section className="bg-gray-50 border border-gray-200 rounded-3xl p-6 shadow-sm space-y-6 animate-in fade-in duration-200">
               <div className="pb-4 border-b border-gray-200">
                 <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                  <Trophy className="w-5 h-5 text-cyan-600" /> Event History
+                  <Trophy className="w-5 h-5 text-cyan-600"/> Event History
                 </h2>
                 <p className="text-gray-500 text-xs mt-1">
                   A snapshot of the leaderboard and match history is saved each time you end a session.
@@ -3415,14 +3802,14 @@ export default function App() {
                               <span className="font-extrabold text-gray-900 truncate">{ev.name}</span>
                               {champ && (
                                 <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-lg shadow-2xs flex items-center gap-1.5">
-                                  <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-500" /> {champ.name}
+                                  <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-500"/> {champ.name}
                                 </span>
                               )}
                             </div>
 
                             <div className="flex items-center gap-4 flex-wrap mt-2.5 text-xs font-semibold">
                               <span className="flex items-center gap-1.5 text-gray-500">
-                                <Clock className="w-3.5 h-3.5" />
+                                <Clock className="w-3.5 h-3.5"/>
                                 {new Date(ev.endedAt).toLocaleString()}
                               </span>
                               <span className="text-gray-300">|</span>
@@ -3456,7 +3843,7 @@ export default function App() {
                               className="px-3 py-2 rounded-xl text-xs font-bold bg-white hover:bg-red-50 text-red-600 border border-gray-200 cursor-pointer"
                               title="Delete event"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-4 h-4"/>
                             </button>
                           </div>
                         </div>
@@ -3477,7 +3864,7 @@ export default function App() {
                     <div className="text-right">
                       <div className="font-extrabold text-gray-900">{selectedEvent.name}</div>
                       <div className="text-xs text-gray-500 flex items-center gap-1.5 justify-end">
-                        <Clock className="w-3.5 h-3.5" /> {new Date(selectedEvent.endedAt).toLocaleString()}
+                        <Clock className="w-3.5 h-3.5"/> {new Date(selectedEvent.endedAt).toLocaleString()}
                       </div>
                     </div>
                   </div>
@@ -3524,9 +3911,9 @@ export default function App() {
                       </div>
                     ) : (
                       <div>
-                        <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
+                        <div className={`hidden md:grid ${selectedEvent.queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
                           <div className="font-bold">Rank & Player</div>
-                          <div className="text-center font-bold">Level</div>
+                          {selectedEvent.queueMode !== 'smart_ladder' && <div className="text-center font-bold">Level</div>}
                           <div className="font-bold">Raw Win %</div>
                           <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                         </div>
@@ -3539,7 +3926,7 @@ export default function App() {
                             return (
                               <div
                                 key={i}
-                                className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
+                                className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${selectedEvent.queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
                                   rank === 1
                                     ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20'
                                     : rank === 2
@@ -3565,7 +3952,7 @@ export default function App() {
                                   <div className="space-y-1 min-w-0 flex-1">
                                     <div className="flex items-center gap-2 flex-wrap">
                                       <span className="font-extrabold text-sm text-gray-900 truncate">{p.name}</span>
-                                      {rank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0" />}
+                                      {rank === 1 && <Crown className="w-4 h-4 text-amber-500 fill-amber-500 shrink-0"/>}
                                     </div>
 
                                     {!p.isQualified && (
@@ -3574,11 +3961,13 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                <div className="flex items-center md:justify-center">
-                                  <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
-                                    {p.level}
-                                  </span>
-                                </div>
+                                {selectedEvent.queueMode !== 'smart_ladder' && (
+                                  <div className="flex items-center md:justify-center">
+                                    <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
+                                      {p.level}
+                                    </span>
+                                  </div>
+                                )}
 
                                 <div className="space-y-1.5 md:col-span-1">
                                   <div className="flex justify-between items-center text-xs">
@@ -3614,7 +4003,9 @@ export default function App() {
 
                                   <div className="px-1">
                                     <span className="text-[10px] text-gray-400 block uppercase font-bold">Time</span>
-                                    <span className="text-cyan-700 font-bold font-mono">{formatDuration(p.timePlayedSec || 0)}</span>
+                                    <span className="text-cyan-700 font-bold font-mono">
+                                      {formatDuration(p.timePlayedSec || 0)}
+                                    </span>
                                   </div>
                                 </div>
                               </div>
@@ -3695,9 +4086,9 @@ export default function App() {
               <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl" onClick={e => e.stopPropagation()}>
                 <div className="flex items-center justify-between">
                   <h3 className="font-extrabold text-gray-900 uppercase tracking-wide text-sm flex items-center gap-2">
-                    <QrCode className="w-4 h-4 text-cyan-600" /> Live Match View
+                    <QrCode className="w-4 h-4 text-cyan-600"/> Live Match View
                   </h3>
-                  <button onClick={() => setShowQrModal(false)} className="text-gray-400 hover:text-gray-700 cursor-pointer"><X className="w-5 h-5" /></button>
+                  <button onClick={() => setShowQrModal(false)} className="text-gray-400 hover:text-gray-700 cursor-pointer"><X className="w-5 h-5"/></button>
                 </div>
 
                 <p className="text-xs text-gray-500">
