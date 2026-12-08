@@ -215,9 +215,8 @@ export default function App() {
 
   const [defaultCheckInLevel, setDefaultCheckInLevel] = useState(() => {
     const saved = localStorage.getItem('pickleq_default_checkin_level');
-    if (saved) return parseInt(saved, 10);
-    const initialLevels = parseInt(localStorage.getItem('pickleq_level_count') || '5', 10);
-    return Math.max(1, Math.ceil(initialLevels / 2));
+    if (saved) return Math.max(1, parseInt(saved, 10));
+    return 1;
   });
 
   const [sessionActive, setSessionActive] = useState(() => {
@@ -271,14 +270,13 @@ export default function App() {
   const [roster, setRoster] = useState(() => {
     const saved = localStorage.getItem('pickleq_roster');
     if (saved) return JSON.parse(saved);
-    const mid = Math.max(1, Math.ceil(totalLevelCount / 2));
     return [
-      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, level: mid, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, headToHead: {}, scheduleStrength: 0 },
-      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, level: mid, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, headToHead: {}, scheduleStrength: 0 },
-      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, level: mid, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, headToHead: {}, scheduleStrength: 0 },
-      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, level: mid, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, headToHead: {}, scheduleStrength: 0 },
-      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, level: mid, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, headToHead: {}, scheduleStrength: 0 },
-      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, level: mid, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, headToHead: {}, scheduleStrength: 0 },
+      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, level: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, headToHead: {}, scheduleStrength: 0 },
+      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, level: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, headToHead: {}, scheduleStrength: 0 },
+      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, level: 1, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, headToHead: {}, scheduleStrength: 0 },
+      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, level: 1, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, headToHead: {}, scheduleStrength: 0 },
+      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, level: 1, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, headToHead: {}, scheduleStrength: 0 },
+      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, level: 1, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, headToHead: {}, scheduleStrength: 0 },
     ];
   });
 
@@ -297,7 +295,6 @@ export default function App() {
 
   const isIndependentCategory = queueMode === 'independent' || queueMode === 'smart_ladder';
   const maxAllowedLevels = queueMode === 'smart_ladder' ? 25 : 10;
-  const middleLevel = Math.max(1, Math.ceil(totalLevelCount / 2));
 
   const togglePlayerInspection = (playerId, e) => {
     e?.stopPropagation();
@@ -741,7 +738,7 @@ export default function App() {
     e.preventDefault();
     if (!playerName.trim()) return;
 
-    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
+    const startLvl = defaultCheckInLevel;
 
     const newPlayer = {
       id: Date.now().toString() + Math.random().toString(36).substring(2, 5),
@@ -767,7 +764,7 @@ export default function App() {
   const parseAndAddPlayerLines = (rawContent) => {
     const lines = rawContent.split(/\r?\n/);
     const newPlayers = [];
-    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
+    const startLvl = defaultCheckInLevel;
 
     lines.forEach((line, index) => {
       const trimmed = line.trim();
@@ -821,7 +818,7 @@ export default function App() {
   };
 
   const handleToggleCheckIn = (playerId) => {
-    const startLvl = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
+    const startLvl = defaultCheckInLevel;
     setRoster((prev) => {
       const target = prev.find((p) => p.id === playerId);
       if (!target) return prev;
@@ -1094,15 +1091,15 @@ export default function App() {
 
       const nearestThree = [...others]
         .sort((a, b) => {
-          const distA = Math.abs((a.level || middleLevel) - (anchor.level || middleLevel));
-          const distB = Math.abs((b.level || middleLevel) - (anchor.level || middleLevel));
+          const distA = Math.abs((a.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
+          const distB = Math.abs((b.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
           if (distA !== distB) return distA - distB;
 
           const timeA = a.checkedInAt || Date.now();
           const timeB = b.checkedInAt || Date.now();
           if (timeA !== timeB) return timeA - timeB;
 
-          return (b.level || middleLevel) - (a.level || middleLevel);
+          return (b.level || defaultCheckInLevel) - (a.level || defaultCheckInLevel);
         })
         .slice(0, 3);
 
@@ -1110,12 +1107,12 @@ export default function App() {
       const match = pairFourPlayersIntoTeams(selectedFour);
       if (!match.valid) break;
 
-      const avgLevel = Math.round(selectedFour.reduce((acc, p) => acc + (p.level || middleLevel), 0) / 4);
+      const avgLevel = Math.round(selectedFour.reduce((acc, p) => acc + (p.level || defaultCheckInLevel), 0) / 4);
       const minCheckedInAt = Math.min(...selectedFour.map((p) => p.checkedInAt || Date.now()));
 
       candidateMatches.push({
         level: avgLevel,
-        anchorLevel: anchor.level || middleLevel,
+        anchorLevel: anchor.level || defaultCheckInLevel,
         matchData: match,
         minCheckedInAt
       });
@@ -1300,7 +1297,7 @@ export default function App() {
 
       if (isIndependentCategory) {
         const calculateNewLevel = (currentLevel, isWinner) => {
-          const baseLvl = currentLevel || middleLevel;
+          const baseLvl = currentLevel || defaultCheckInLevel;
           if (isWinner) {
             return baseLvl < totalLevelCount ? baseLvl + 1 : baseLvl;
           } else {
@@ -1310,13 +1307,13 @@ export default function App() {
 
         winners.forEach((p) => {
           const existing = updatedPlayerMap.get(p.id) || {};
-          const baseLvl = queueMode === 'smart_ladder' ? (p.level || middleLevel) : (currentCourt.level || p.level || 1);
+          const baseLvl = queueMode === 'smart_ladder' ? (p.level || defaultCheckInLevel) : (currentCourt.level || p.level || 1);
           updatedPlayerMap.set(p.id, { ...existing, isWinner: true, newLevel: calculateNewLevel(baseLvl, true) });
         });
 
         losers.forEach((p) => {
           const existing = updatedPlayerMap.get(p.id) || {};
-          const baseLvl = queueMode === 'smart_ladder' ? (p.level || middleLevel) : (currentCourt.level || p.level || 1);
+          const baseLvl = queueMode === 'smart_ladder' ? (p.level || defaultCheckInLevel) : (currentCourt.level || p.level || 1);
           updatedPlayerMap.set(p.id, { ...existing, isWinner: false, newLevel: calculateNewLevel(baseLvl, false) });
         });
 
@@ -1325,7 +1322,7 @@ export default function App() {
           matchNumber: totalMatches + 1,
           courtId: currentCourt.id,
           courtName: currentCourt.name,
-          level: currentCourt.level || middleLevel,
+          level: currentCourt.level || defaultCheckInLevel,
           teamAPlayerIds: currentCourt.teamA.map(p => p.id),
           teamBPlayerIds: currentCourt.teamB.map(p => p.id),
           teamA: currentCourt.teamA.map(p => p.name),
@@ -1932,8 +1929,6 @@ export default function App() {
     );
   }
 
-  const effectiveDefaultLevel = queueMode === 'smart_ladder' ? middleLevel : defaultCheckInLevel;
-
   return (
     <div className="min-h-screen bg-white text-gray-900 p-3 sm:p-4 md:p-8 font-sans antialiased overflow-x-hidden">
       {/* HEADER */}
@@ -2013,7 +2008,7 @@ export default function App() {
             </div>
 
             <p className="text-gray-500 text-xs mb-4 leading-relaxed">
-              Paste your list of players below (one player per line). Imported players will automatically start at Level {effectiveDefaultLevel}{queueMode === 'smart_ladder' ? ' (Middle Level)' : ''}.
+              Paste your list of players below (one player per line). Imported players will automatically start at Level {defaultCheckInLevel}.
             </p>
 
             <textarea
@@ -2251,10 +2246,7 @@ Morgan Smith"
               onChange={(e) => {
                 const nextMode = e.target.value;
                 setQueueMode(nextMode);
-                if (nextMode === 'smart_ladder') {
-                  const mid = Math.max(1, Math.ceil(totalLevelCount / 2));
-                  setDefaultCheckInLevel(mid);
-                } else if (totalLevelCount > 10) {
+                if (nextMode !== 'smart_ladder' && totalLevelCount > 10) {
                   setTotalLevelCount(10);
                   if (defaultCheckInLevel > 10) setDefaultCheckInLevel(10);
                 }
@@ -2292,10 +2284,7 @@ Morgan Smith"
                 onChange={(e) => {
                   const newLevelCount = parseInt(e.target.value, 10);
                   setTotalLevelCount(newLevelCount);
-                  const newMid = Math.max(1, Math.ceil(newLevelCount / 2));
-                  if (queueMode === 'smart_ladder') {
-                    setDefaultCheckInLevel(newMid);
-                  } else if (defaultCheckInLevel > newLevelCount) {
+                  if (defaultCheckInLevel > newLevelCount) {
                     setDefaultCheckInLevel(newLevelCount);
                   }
                   setRoster(prev => prev.map(p => p.level > newLevelCount ? { ...p, level: newLevelCount } : p));
@@ -2314,26 +2303,18 @@ Morgan Smith"
           {isIndependentCategory && (
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0"/>
-              <label className="text-xs font-semibold text-gray-900">
-                {queueMode === 'smart_ladder' ? 'Start Level (Middle):' : 'Starting Level:'}
-              </label>
-              {queueMode === 'smart_ladder' ? (
-                <span className={`px-2.5 py-1 rounded-lg font-extrabold text-xs border shadow-2xs ${getCourtLevelBadgeStyle(middleLevel)}`}>
-                  Level {middleLevel} of {totalLevelCount}
-                </span>
-              ) : (
-                <select
-                  value={defaultCheckInLevel}
-                  onChange={(e) => setDefaultCheckInLevel(parseInt(e.target.value, 10))}
-                  className="bg-white border border-gray-200 text-amber-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
-                >
-                  {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((num) => (
-                    <option key={`start-lvl-${num}`} value={num}>
-                      Level {num}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <label className="text-xs font-semibold text-gray-900">Starting Level:</label>
+              <select
+                value={defaultCheckInLevel}
+                onChange={(e) => setDefaultCheckInLevel(parseInt(e.target.value, 10))}
+                className="bg-white border border-gray-200 text-amber-700 font-bold rounded-lg px-2 py-1 text-xs outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
+              >
+                {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((num) => (
+                  <option key={`start-lvl-${num}`} value={num}>
+                    Level {num}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
         </div>
@@ -2621,7 +2602,7 @@ Morgan Smith"
                           {isIndependentCategory && (
                             <div className="flex justify-center mb-2">
                               <span className={`text-xs font-black px-3 py-1 rounded-lg border shadow-2xs ${getCourtLevelBadgeStyle(court.level || 1)}`}>
-                                {queueMode === 'smart_ladder' ? `Ladder Match (Avg Lvl ${court.level || middleLevel})` : `Level ${court.level || 1} Match`}
+                                {queueMode === 'smart_ladder' ? `Ladder Match (Avg Lvl ${court.level || defaultCheckInLevel})` : `Level ${court.level || 1} Match`}
                               </span>
                             </div>
                           )}
@@ -2874,7 +2855,7 @@ Morgan Smith"
                     </button>
                   </div>
                   <div className="text-[11px] text-gray-500 font-medium">
-                    New players will check into <strong className="text-amber-600">Level {effectiveDefaultLevel}</strong>{queueMode === 'smart_ladder' ? ' (middle level)' : ''} by default.
+                    New players will check into <strong className="text-amber-600">Level {defaultCheckInLevel}</strong> by default.
                   </div>
                 </form>
               </div>
