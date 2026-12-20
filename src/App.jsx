@@ -544,7 +544,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!SHEET_ENABLED || !publicView) return;
+    if (!SHEET_ENABLED || publicView) return;
 
     let stopped = false;
     let fails = 0;
@@ -1003,6 +1003,11 @@ export default function App() {
     return roster
       .filter((p) => p.isCheckedIn && !activeCourtPlayerIds.has(p.id))
       .sort((a, b) => {
+        const gamesA = a.gamesPlayed || 0;
+        const gamesB = b.gamesPlayed || 0;
+        if (gamesA === 0 && gamesB > 0) return -1;
+        if (gamesA > 0 && gamesB === 0) return 1;
+
         const timeA = a.checkedInAt || Date.now();
         const timeB = b.checkedInAt || Date.now();
         if (timeA !== timeB) return timeA - timeB;
@@ -1011,20 +1016,10 @@ export default function App() {
       });
   }, [roster, activeCourtPlayerIds]);
 
-  // --- QUEUE DISPLAY FOR SMART QUEUE + LADDER (1 row per player, higher level at top) ---
-  const smartLadderQueueDisplay = useMemo(() => {
-    return roster
-      .filter((p) => p.isCheckedIn && !activeCourtPlayerIds.has(p.id))
-      .sort((a, b) => {
-        const lvlA = a.level || 1;
-        const lvlB = b.level || 1;
-        if (lvlB !== lvlA) return lvlB - lvlA;
-        const timeA = a.checkedInAt || Date.now();
-        const timeB = b.checkedInAt || Date.now();
-        if (timeA !== timeB) return timeA - timeB;
-        return (b.wins || 0) - (a.wins || 0);
-      });
-  }, [roster, activeCourtPlayerIds]);
+  // --- SEPARATE PRIORITY VIEW: 0-GAME / NEWLY CHECKED-IN FIRST, THEN LONGEST WAITING TIME ---
+  const longestWaitPriorityQueue = useMemo(() => {
+    return [...unifiedSmartQueue];
+  }, [unifiedSmartQueue]);
 
   const formatWaitTime = (checkedInAt) => {
     if (!checkedInAt) return '0m 0s';
@@ -1108,6 +1103,11 @@ export default function App() {
 
       const nearestThree = [...others]
         .sort((a, b) => {
+          const gamesA = a.gamesPlayed || 0;
+          const gamesB = b.gamesPlayed || 0;
+          if (gamesA === 0 && gamesB > 0) return -1;
+          if (gamesA > 0 && gamesB === 0) return 1;
+
           const distA = Math.abs((a.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
           const distB = Math.abs((b.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
           if (distA !== distB) return distA - distB;
@@ -1636,7 +1636,7 @@ export default function App() {
     const samplePlayer = players[0];
     const rawWinRatePercent = Math.round(samplePlayer.rawWinRate * 100);
     const courtOrLevelVal = queueMode === 'dependent' ? (samplePlayer.assignedCourt || 1) : samplePlayer.level;
-    const showLevelBadge = queueMode !== 'smart_ladder';
+    const showLevelBadge = true;
 
     if (rankNum === 1) {
       return (
@@ -1820,13 +1820,13 @@ export default function App() {
                     <tr>
                       <th className="px-4 py-3">Rank</th>
                       <th className="px-4 py-3">Player</th>
-                      {queueMode !== 'smart_ladder' && <th className="px-4 py-3">Lvl</th>}
+                      <th className="px-4 py-3">Lvl</th>
                       <th className="px-4 py-3">GP</th>
                       <th className="px-4 py-3">W</th>
                       <th className="px-4 py-3">L</th>
                       <th className="px-4 py-3">Win %</th>
                       <th className="px-4 py-3">SoS %</th>
-                      <th className="px-4 py-3">Rating</th>
+                      <th className="px-4 py-3">Score</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1836,7 +1836,7 @@ export default function App() {
                           {p.calculatedRank === 1 ? '🥇' : p.calculatedRank === 2 ? '🥈' : p.calculatedRank === 3 ? '🥉' : `#${p.calculatedRank}`}
                         </td>
                         <td className="px-4 py-3 font-extrabold text-gray-900">{p.name}</td>
-                        {queueMode !== 'smart_ladder' && <td className="px-4 py-3 font-bold text-gray-600">{p.level}</td>}
+                        <td className="px-4 py-3 font-bold text-gray-600">{p.level}</td>
                         <td className="px-4 py-3">{p.gamesPlayed}</td>
                         <td className="px-4 py-3">{p.wins}</td>
                         <td className="px-4 py-3">{p.losses}</td>
@@ -1959,7 +1959,7 @@ export default function App() {
             </h1>
             <p className="text-gray-500 text-xs md:text-sm mt-0.5 md:mt-1">
               {queueMode === 'smart_ladder'
-                ? 'Court-Independent Smart Queue + Ladder (Wait Priority & Nearest Level Pull)'
+                ? 'Court-Independent Smart Queue + Ladder (0-Game Priority, Wait Priority & Nearest Level Pull)'
                 : queueMode === 'independent'
                 ? 'Court-Independent Level Queue & Rating System'
                 : 'Highest Court Priority Ladder & Rating System'}
@@ -2116,11 +2116,9 @@ Morgan Smith"
                 </div>
               ) : (
                 <div>
-                  <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
+                  <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
                     <div className="font-bold">Rank & Player</div>
-                    {queueMode !== 'smart_ladder' && (
-                      <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
-                    )}
+                    <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
                     <div className="font-bold">Raw Win %</div>
                     <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                   </div>
@@ -2134,7 +2132,7 @@ Morgan Smith"
                       return (
                         <div
                           key={player.id}
-                          className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
+                          className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
                             player.calculatedRank === 1 
                               ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20' 
                               : player.calculatedRank === 2
@@ -2171,13 +2169,11 @@ Morgan Smith"
                             </div>
                           </div>
 
-                          {queueMode !== 'smart_ladder' && (
-                            <div className="flex items-center md:justify-center">
-                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                                {courtOrLevelVal}
-                              </span>
-                            </div>
-                          )}
+                          <div className="flex items-center md:justify-center">
+                            <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                              {courtOrLevelVal}
+                            </span>
+                          </div>
 
                           <div className="space-y-1.5 md:col-span-1">
                             <div className="flex justify-between items-center text-xs">
@@ -2193,7 +2189,7 @@ Morgan Smith"
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-4 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
+                          <div className="grid grid-cols-5 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
                             <div className="px-1">
                               <span className="text-[10px] text-gray-400 block uppercase font-bold">Played</span>
                               <span className="text-cyan-700 font-extrabold text-sm">{player.gamesPlayed}</span>
@@ -2209,6 +2205,13 @@ Morgan Smith"
                             <div className="px-1">
                               <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Schedule Strength">SoS</span>
                               <span className="text-purple-600 font-bold">{player.scheduleStrength || 0}%</span>
+                            </div>
+
+                            <div className="px-1">
+                              <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Final Rating Score">Score</span>
+                              <span className="text-cyan-700 font-extrabold font-mono">
+                                {Math.round((player.finalScore || 0) * 1000)}
+                              </span>
                             </div>
 
                             <div className="px-1">
@@ -2435,7 +2438,7 @@ Morgan Smith"
                       </h2>
                       <p className="text-gray-500 text-[11px]">
                         {queueMode === 'smart_ladder'
-                          ? 'Anchor = longest wait (higher level breaks ties) + next 3 players nearest in ladder level'
+                          ? '0-game / newly checked-in players prioritized first, then longest wait + nearest ladder level'
                           : 'Top priority matches ready to be pulled onto the next available court across all levels'}
                       </p>
                     </div>
@@ -2720,82 +2723,92 @@ Morgan Smith"
               </div>
             </div>
 
-            {/* QUEUES SECTION: 1 ROW PER PLAYER, FIXED LEVEL & WAITING TIME COLUMNS */}
+            {/* QUEUES SECTION: SEPARATE LONGEST-WAIT PRIORITY VIEW + SEPARATE PER-LEVEL QUEUES */}
             {queueMode === 'smart_ladder' && (
-              <div className="space-y-4 pt-4 border-t border-gray-200">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                  <div>
-                    <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
-                      <ListOrdered className="w-5 h-5 text-cyan-600"/> Smart Queue ({smartLadderQueueDisplay.length} Waiting)
-                    </h2>
-                    <p className="text-xs text-gray-500">
-                      1 row per waiting player, ordered from highest level to lowest level.
-                    </p>
+              <div className="space-y-6 pt-4 border-t border-gray-200">
+                {/* SEPARATE VIEW: PRIORITIZED LONGEST WAITING TIME (0-GAME / NEW FIRST) */}
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                    <div>
+                      <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
+                        <Clock className="w-5 h-5 text-amber-500"/> Priority Queue — Longest Waiting Time ({longestWaitPriorityQueue.length} Waiting)
+                      </h2>
+                      <p className="text-xs text-gray-500">
+                        Separate priority view: 0-game / newly checked-in players are prioritized first, then longest waiting time.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="bg-amber-50/40 border border-amber-200 rounded-2xl p-4 shadow-2xs">
+                    {longestWaitPriorityQueue.length === 0 ? (
+                      <p className="text-xs text-gray-400 italic py-5 text-center">No players currently waiting in the queue.</p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <div className="min-w-[440px] space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                          <div className="flex items-center justify-between px-4 py-1 text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
+                            <span className="flex-1 min-w-0">Player</span>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className="w-20 text-center">Level</span>
+                              <span className="w-24 text-center">Waiting Time</span>
+                            </div>
+                          </div>
+
+                          {longestWaitPriorityQueue.map((player, idx) => (
+                            <div
+                              key={`wait-prio-${player.id}`}
+                              className="flex items-center justify-between px-4 py-2.5 bg-white border border-amber-200/80 rounded-xl text-xs gap-3 shadow-2xs"
+                            >
+                              <div className="flex items-center gap-2.5 truncate min-w-0 flex-1">
+                                <span className={`font-black shrink-0 w-7 ${idx === 0 ? 'text-amber-600' : 'text-gray-400'}`}>
+                                  #{idx + 1}
+                                </span>
+                                <span className="font-bold text-gray-900 truncate flex items-center gap-1.5 min-w-0">
+                                  <span className="truncate">{player.name}</span>
+                                  {(player.gamesPlayed || 0) === 0 && (
+                                    <span className="text-[9px] font-black uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                                      New
+                                    </span>
+                                  )}
+                                  {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-3 shrink-0">
+                                <div className="w-20 flex justify-center shrink-0">
+                                  <span className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg border shadow-2xs inline-block text-center min-w-[64px] ${getCourtLevelBadgeStyle(player.level)}`}>
+                                    Lvl {player.level}
+                                  </span>
+                                </div>
+                                <div className="w-24 flex justify-center shrink-0">
+                                  <span className="text-[11px] font-mono text-gray-700 font-semibold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded flex items-center justify-center gap-1 w-full">
+                                    <Clock className="w-3 h-3 text-amber-600 shrink-0"/> {formatWaitTime(player.checkedInAt)}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 shadow-2xs">
-                  {smartLadderQueueDisplay.length === 0 ? (
-                    <p className="text-xs text-gray-400 italic py-6 text-center">No players currently waiting in the queue.</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <div className="min-w-[440px] space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                        <div className="flex items-center justify-between px-4 py-1 text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                          <span className="flex-1 min-w-0">Player</span>
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span className="w-20 text-center">Level</span>
-                            <span className="w-24 text-center">Waiting Time</span>
-                          </div>
-                        </div>
-
-                        {smartLadderQueueDisplay.map((player, idx) => (
-                          <div
-                            key={player.id}
-                            className="flex items-center justify-between px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-xs gap-3 shadow-2xs"
-                          >
-                            <div className="flex items-center gap-2.5 truncate min-w-0 flex-1">
-                              <span className="font-black shrink-0 text-gray-400 w-7">
-                                #{idx + 1}
-                              </span>
-                              <span className="font-bold text-gray-900 truncate flex items-center gap-1.5 min-w-0">
-                                <span className="truncate">{player.name}</span>
-                                {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-3 shrink-0">
-                              <div className="w-20 flex justify-center shrink-0">
-                                <span className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg border shadow-2xs inline-block text-center min-w-[64px] ${getCourtLevelBadgeStyle(player.level)}`}>
-                                  Lvl {player.level}
-                                </span>
-                              </div>
-                              <div className="w-24 flex justify-center shrink-0">
-                                <span className="text-[11px] font-mono text-gray-600 font-semibold bg-gray-100 border border-gray-200 px-2 py-0.5 rounded flex items-center justify-center gap-1 w-full">
-                                  <Clock className="w-3 h-3 text-cyan-600 shrink-0"/> {formatWaitTime(player.checkedInAt)}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* QUEUES SECTION: PER-LEVEL QUEUES FOR STANDARD INDEPENDENT */}
-            {queueMode === 'independent' && (
-                <div className="space-y-4 pt-4 border-t border-gray-200">
-                  <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
-                    <Layers className="w-5 h-5 text-cyan-600"/> Level Queues (Waiting Lists)
-                  </h2>
+                {/* SEPARATE DISPLAY BY LEVEL */}
+                <div className="space-y-3">
+                  <div>
+                    <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
+                      <Layers className="w-5 h-5 text-cyan-600"/> Queues by Level
+                    </h2>
+                    <p className="text-xs text-gray-500">
+                      Waiting players separated by level (0-game / newly checked-in players first, then longest wait within each level).
+                    </p>
+                  </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                     {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((lvl) => {
                       const levelQueue = getQueueForLevelIndependent(lvl);
                       return (
-                        <div key={`level-q-${lvl}`} className="bg-gray-50 border border-gray-200 rounded-2xl p-4 shadow-2xs flex flex-col justify-between">
+                        <div key={`smart-level-q-${lvl}`} className="bg-gray-50 border border-gray-200 rounded-2xl p-4 shadow-2xs flex flex-col justify-between">
                           <div>
                             <div className="flex justify-between items-center mb-3 pb-2 border-b border-gray-200">
                               <span className="font-extrabold text-sm text-gray-900 flex items-center gap-1.5">
@@ -2809,19 +2822,19 @@ Morgan Smith"
                             {levelQueue.length === 0 ? (
                               <p className="text-xs text-gray-400 italic py-3 text-center">No players currently in Level {lvl} queue</p>
                             ) : (
-                              <div className="space-y-1.5 max-h-[160px] overflow-y-auto pr-1">
+                              <div className="space-y-1.5 max-h-[200px] overflow-y-auto pr-1">
                                 {levelQueue.map((player, idx) => (
-                                  <div key={player.id} className="flex justify-between items-center px-3 py-1.5 bg-white border border-gray-200 rounded-xl text-xs gap-1">
+                                  <div key={player.id} className="flex justify-between items-center px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs gap-2">
                                     <div className="flex items-center gap-2 truncate min-w-0 flex-1">
                                       <span className="font-bold text-gray-400 shrink-0">#{idx + 1}</span>
-                                      <span className="font-bold text-gray-800 truncate flex items-center gap-1 min-w-0">
-                                        <span className="truncate">{player.name}</span> 
+                                      <span className="font-bold text-gray-800 truncate flex items-center gap-1.5 min-w-0">
+                                        <span className="truncate">{player.name}</span>
+                                        {(player.gamesPlayed || 0) === 0 && (
+                                          <span className="text-[9px] font-black uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                                            New
+                                          </span>
+                                        )}
                                         {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <span className="text-[11px] font-mono text-cyan-700 font-semibold bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded flex items-center gap-1">
-                                        <Trophy className="w-3 h-3 text-cyan-500 inline"/> {player.gamesPlayed}G
                                       </span>
                                     </div>
                                   </div>
@@ -2834,7 +2847,60 @@ Morgan Smith"
                     })}
                   </div>
                 </div>
-              )}
+              </div>
+            )}
+
+            {/* QUEUES SECTION: PER-LEVEL QUEUES FOR STANDARD INDEPENDENT */}
+            {queueMode === 'independent' && (
+              <div className="space-y-4 pt-4 border-t border-gray-200">
+                <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-cyan-600"/> Level Queues (Waiting Lists)
+                </h2>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {Array.from({ length: totalLevelCount }, (_, i) => i + 1).map((lvl) => {
+                    const levelQueue = getQueueForLevelIndependent(lvl);
+                    return (
+                      <div key={`level-q-${lvl}`} className="bg-gray-50 border border-gray-200 rounded-2xl p-4 shadow-2xs flex flex-col justify-between">
+                        <div>
+                          <div className="flex justify-between items-center mb-3 pb-2 border-b border-gray-200">
+                            <span className="font-extrabold text-sm text-gray-900 flex items-center gap-1.5">
+                              Level {lvl} Queue
+                            </span>
+                            <span className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border shadow-2xs ${getCourtLevelBadgeStyle(lvl)}`}>
+                              {levelQueue.length} waiting
+                            </span>
+                          </div>
+
+                          {levelQueue.length === 0 ? (
+                            <p className="text-xs text-gray-400 italic py-3 text-center">No players currently in Level {lvl} queue</p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-[160px] overflow-y-auto pr-1">
+                              {levelQueue.map((player, idx) => (
+                                <div key={player.id} className="flex justify-between items-center px-3 py-1.5 bg-white border border-gray-200 rounded-xl text-xs gap-1">
+                                  <div className="flex items-center gap-2 truncate min-w-0 flex-1">
+                                    <span className="font-bold text-gray-400 shrink-0">#{idx + 1}</span>
+                                    <span className="font-bold text-gray-800 truncate flex items-center gap-1 min-w-0">
+                                      <span className="truncate">{player.name}</span> 
+                                      {player.partnerId && <Link className="w-3 h-3 text-amber-500 shrink-0" title="Has Fixed Partner"/>}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-[11px] font-mono text-cyan-700 font-semibold bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded flex items-center gap-1">
+                                      <Trophy className="w-3 h-3 text-cyan-500 inline"/> {player.gamesPlayed}G
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -3207,11 +3273,9 @@ Morgan Smith"
                   </div>
                 ) : (
                   <div>
-                    <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
+                    <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
                       <div className="font-bold">Rank & Player</div>
-                      {queueMode !== 'smart_ladder' && (
-                        <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
-                      )}
+                      <div className="text-center font-bold">{queueMode === 'dependent' ? 'Court' : 'Level'}</div>
                       <div className="font-bold">Raw Win %</div>
                       <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                     </div>
@@ -3225,7 +3289,7 @@ Morgan Smith"
                         return (
                           <div
                             key={`lb-${player.id}`}
-                            className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
+                            className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
                               player.calculatedRank === 1 
                                 ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20' 
                                 : player.calculatedRank === 2
@@ -3267,13 +3331,11 @@ Morgan Smith"
                               </div>
                             </div>
 
-                            {queueMode !== 'smart_ladder' && (
-                              <div className="flex items-center md:justify-center">
-                                <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
-                                  {courtOrLevelVal}
-                                </span>
-                              </div>
-                            )}
+                            <div className="flex items-center md:justify-center">
+                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(courtOrLevelVal)}`}>
+                                {courtOrLevelVal}
+                              </span>
+                            </div>
 
                             <div className="space-y-1.5 md:col-span-1">
                               <div className="flex justify-between items-center text-xs">
@@ -3289,7 +3351,7 @@ Morgan Smith"
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-4 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
+                            <div className="grid grid-cols-5 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
                               <div className="px-1">
                                 <span className="text-[10px] text-gray-400 block uppercase font-bold">Played</span>
                                 <span className="text-cyan-700 font-extrabold text-sm">{player.gamesPlayed}</span>
@@ -3305,6 +3367,13 @@ Morgan Smith"
                               <div className="px-1">
                                 <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Schedule Strength">SoS</span>
                                 <span className="text-purple-600 font-bold">{player.scheduleStrength || 0}%</span>
+                              </div>
+
+                              <div className="px-1">
+                                <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Final Rating Score">Score</span>
+                                <span className="text-cyan-700 font-extrabold font-mono">
+                                  {Math.round((player.finalScore || 0) * 1000)}
+                                </span>
                               </div>
 
                               <div className="px-1">
@@ -3677,9 +3746,9 @@ Morgan Smith"
                 </div>
               ) : (
                 <div>
-                  <div className={`hidden md:grid ${queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
+                  <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
                     <div className="font-bold">Rank & Player</div>
-                    {queueMode !== 'smart_ladder' && <div className="text-center font-bold">Level</div>}
+                    <div className="text-center font-bold">Level</div>
                     <div className="font-bold">Raw Win %</div>
                     <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                   </div>
@@ -3692,7 +3761,7 @@ Morgan Smith"
                       return (
                         <div
                           key={p.id}
-                          className={`bg-white border rounded-2xl p-4 shadow-2xs grid grid-cols-1 ${queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 ${
+                          className={`bg-white border rounded-2xl p-4 shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 ${
                             rank === 1
                               ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20'
                               : rank === 2
@@ -3717,13 +3786,11 @@ Morgan Smith"
                             </div>
                           </div>
 
-                          {queueMode !== 'smart_ladder' && (
-                            <div className="flex items-center md:justify-center">
-                              <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
-                                {p.level}
-                              </span>
-                            </div>
-                          )}
+                          <div className="flex items-center md:justify-center">
+                            <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
+                              {p.level}
+                            </span>
+                          </div>
 
                           <div className="space-y-1.5 md:col-span-1">
                             <span className="font-extrabold text-amber-600 text-xs">{rawWinRatePercent}%</span>
@@ -3910,9 +3977,9 @@ Morgan Smith"
                       </div>
                     ) : (
                       <div>
-                        <div className={`hidden md:grid ${selectedEvent.queueMode === 'smart_ladder' ? 'grid-cols-4' : 'grid-cols-5'} gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider`}>
+                        <div className="hidden md:grid grid-cols-5 gap-4 px-4 pb-2 text-[11px] font-extrabold uppercase text-gray-400 tracking-wider">
                           <div className="font-bold">Rank & Player</div>
-                          {selectedEvent.queueMode !== 'smart_ladder' && <div className="text-center font-bold">Level</div>}
+                          <div className="text-center font-bold">Level</div>
                           <div className="font-bold">Raw Win %</div>
                           <div className="md:col-span-2 text-center font-bold">Performance Stats</div>
                         </div>
@@ -3925,7 +3992,7 @@ Morgan Smith"
                             return (
                               <div
                                 key={i}
-                                className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 ${selectedEvent.queueMode === 'smart_ladder' ? 'md:grid-cols-4' : 'md:grid-cols-5'} items-center gap-4 relative overflow-hidden ${
+                                className={`bg-white border rounded-2xl p-4 transition-all shadow-2xs grid grid-cols-1 md:grid-cols-5 items-center gap-4 relative overflow-hidden ${
                                   rank === 1
                                     ? 'border-amber-300 ring-2 ring-amber-300/20 bg-amber-50/20'
                                     : rank === 2
@@ -3960,13 +4027,11 @@ Morgan Smith"
                                   </div>
                                 </div>
 
-                                {selectedEvent.queueMode !== 'smart_ladder' && (
-                                  <div className="flex items-center md:justify-center">
-                                    <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
-                                      {p.level}
-                                    </span>
-                                  </div>
-                                )}
+                                <div className="flex items-center md:justify-center">
+                                  <span className={`px-3 py-1 rounded-lg font-extrabold text-xs border shadow-2xs inline-block text-center min-w-[36px] ${getCourtLevelBadgeStyle(p.level)}`}>
+                                    {p.level}
+                                  </span>
+                                </div>
 
                                 <div className="space-y-1.5 md:col-span-1">
                                   <div className="flex justify-between items-center text-xs">
@@ -3982,7 +4047,7 @@ Morgan Smith"
                                   </div>
                                 </div>
 
-                                <div className="grid grid-cols-4 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
+                                <div className="grid grid-cols-5 gap-2 md:col-span-2 pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 text-xs font-semibold text-center">
                                   <div className="px-1">
                                     <span className="text-[10px] text-gray-400 block uppercase font-bold">Played</span>
                                     <span className="text-cyan-700 font-extrabold text-sm">{p.gamesPlayed}</span>
@@ -3998,6 +4063,13 @@ Morgan Smith"
                                   <div className="px-1">
                                     <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Schedule Strength">SoS</span>
                                     <span className="text-purple-600 font-bold">{p.scheduleStrength || 0}%</span>
+                                  </div>
+
+                                  <div className="px-1">
+                                    <span className="text-[10px] text-gray-400 block uppercase font-bold" title="Final Rating Score">Score</span>
+                                    <span className="text-cyan-700 font-extrabold font-mono">
+                                      {Math.round((p.finalScore || 0) * 1000)}
+                                    </span>
                                   </div>
 
                                   <div className="px-1">
