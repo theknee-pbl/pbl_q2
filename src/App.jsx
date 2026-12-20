@@ -91,18 +91,177 @@ function PBLLogo({ className = "w-20 h-20" }) {
   );
 }
 
+// --- COMPETITIVE RATING & REPLAY HELPERS ---
+const DEFAULT_RATING = 1200;
+
+const getKFactor = (gamesPlayed = 0) => {
+  if (gamesPlayed < 5) return 32;
+  if (gamesPlayed < 15) return 24;
+  return 16;
+};
+
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+const computeEloDelta = (playerRating, oppAvgRating, isWinner, gamesPlayed = 0) => {
+  const expected = 1 / (1 + Math.pow(10, (oppAvgRating - playerRating) / 400));
+  const score = isWinner ? 1 : 0;
+  const k = getKFactor(gamesPlayed);
+  const rawDelta = k * (score - expected);
+  if (isWinner && expected < 0.5) {
+    const upsetBoost = Math.min(1.25, 1 + (0.5 - expected) * 0.6);
+    return rawDelta * upsetBoost;
+  }
+  return rawDelta;
+};
+
+const rebuildCompetitiveStats = (baseRoster, historyData = [], totalLevels = 5, mode = 'smart_ladder', defaultLevel = 1) => {
+  const sortedMatches = [...historyData].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+  const stateMap = new Map();
+  baseRoster.forEach((p) => {
+    const initLvl = p.startLevel || p.level || defaultLevel || 1;
+    stateMap.set(p.id, {
+      ...p,
+      gamesPlayed: 0,
+      wins: 0,
+      losses: 0,
+      winStreak: 0,
+      lossStreak: 0,
+      level: initLvl,
+      startLevel: initLvl,
+      rating: DEFAULT_RATING + (initLvl - 1) * 35,
+      headToHead: {},
+      sosSamples: [],
+      scheduleStrength: 0,
+    });
+  });
+
+  sortedMatches.forEach((match) => {
+    const teamAIds = match.teamAPlayerIds || [];
+    const teamBIds = match.teamBPlayerIds || [];
+    if (teamAIds.length === 0 || teamBIds.length === 0) return;
+
+    const winners = match.winningTeam === 'A' ? teamAIds : teamBIds;
+    const losers = match.winningTeam === 'A' ? teamBIds : teamAIds;
+
+    const avgRating = (ids) => {
+      const vals = ids.map((id) => stateMap.get(id)?.rating ?? DEFAULT_RATING);
+      return vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length);
+    };
+
+    const teamARating = avgRating(teamAIds);
+    const teamBRating = avgRating(teamBIds);
+    const winnerOppAvg = match.winningTeam === 'A' ? teamBRating : teamARating;
+    const loserOppAvg = match.winningTeam === 'A' ? teamARating : teamBRating;
+
+    const deltas = new Map();
+    winners.forEach((id) => {
+      const st = stateMap.get(id);
+      if (!st) return;
+      deltas.set(id, { isWinner: true, dR: computeEloDelta(st.rating, winnerOppAvg, true, st.gamesPlayed) });
+    });
+    losers.forEach((id) => {
+      const st = stateMap.get(id);
+      if (!st) return;
+      deltas.set(id, { isWinner: false, dR: computeEloDelta(st.rating, loserOppAvg, false, st.gamesPlayed) });
+    });
+
+    const isIndep = (match.queueMode || mode) === 'independent' || (match.queueMode || mode) === 'smart_ladder';
+    const avgWinLvl = winners.reduce((s, id) => s + (stateMap.get(id)?.level || defaultLevel || 1), 0) / Math.max(1, winners.length);
+    const avgLoseLvl = losers.reduce((s, id) => s + (stateMap.get(id)?.level || defaultLevel || 1), 0) / Math.max(1, losers.length);
+    const levelGap = avgLoseLvl - avgWinLvl;
+
+    stateMap.forEach((st, id) => {
+      const info = deltas.get(id);
+      if (!info) return;
+
+      const nextWinStreak = info.isWinner ? st.winStreak + 1 : 0;
+      const nextLossStreak = info.isWinner ? 0 : st.lossStreak + 1;
+      let nextLevel = st.level;
+
+      if (isIndep) {
+        if ((match.queueMode || mode) === 'smart_ladder') {
+          if (info.isWinner) {
+            const bonus = levelGap >= 2 || nextWinStreak >= 3 ? 2 : 1;
+            nextLevel = Math.min(totalLevels, st.level + bonus);
+          } else {
+            const drop = levelGap <= -2 || nextLossStreak >= 3 ? 2 : 1;
+            nextLevel = Math.max(1, st.level - drop);
+          }
+        } else {
+          const base = match.level || st.level;
+          nextLevel = info.isWinner ? Math.min(totalLevels, base + 1) : Math.max(1, base - 1);
+        }
+      }
+
+      const oppStrengthNorm = clamp01(((info.isWinner ? winnerOppAvg : loserOppAvg) - 1000) / 400);
+      const nextSosSamples = [...st.sosSamples, oppStrengthNorm];
+
+      const nextH2H = { ...st.headToHead };
+      if (info.isWinner) {
+        losers.forEach((lId) => {
+          const cur = nextH2H[lId] || { winsAgainst: 0, totalAgainst: 0 };
+          nextH2H[lId] = { winsAgainst: cur.winsAgainst + 1, totalAgainst: cur.totalAgainst + 1 };
+        });
+      } else {
+        winners.forEach((wId) => {
+          const cur = nextH2H[wId] || { winsAgainst: 0, totalAgainst: 0 };
+          nextH2H[wId] = { winsAgainst: cur.winsAgainst, totalAgainst: cur.totalAgainst + 1 };
+        });
+      }
+
+      stateMap.set(id, {
+        ...st,
+        gamesPlayed: st.gamesPlayed + 1,
+        wins: st.wins + (info.isWinner ? 1 : 0),
+        losses: st.losses + (info.isWinner ? 0 : 1),
+        winStreak: nextWinStreak,
+        lossStreak: nextLossStreak,
+        level: nextLevel,
+        rating: Math.max(800, Math.min(1800, st.rating + info.dR)),
+        headToHead: nextH2H,
+        sosSamples: nextSosSamples,
+      });
+    });
+  });
+
+  const allPlayers = Array.from(stateMap.values());
+  const sosValues = allPlayers.filter((p) => p.sosSamples.length > 0).map((p) => p.sosSamples.reduce((a, b) => a + b, 0) / p.sosSamples.length);
+  const sosMean = sosValues.length > 0 ? sosValues.reduce((a, b) => a + b, 0) / sosValues.length : 0.5;
+
+  return baseRoster.map((orig) => {
+    const st = stateMap.get(orig.id);
+    if (!st) return orig;
+    const rawSos = st.sosSamples.length > 0 ? st.sosSamples.reduce((a, b) => a + b, 0) / st.sosSamples.length : 0;
+    const sosNorm = st.gamesPlayed > 0 ? clamp01(0.5 + (rawSos - sosMean) * 1.5) : 0;
+    return {
+      ...orig,
+      gamesPlayed: st.gamesPlayed,
+      wins: st.wins,
+      losses: st.losses,
+      winStreak: st.winStreak,
+      lossStreak: st.lossStreak,
+      level: st.level,
+      startLevel: st.startLevel,
+      rating: Math.round(st.rating),
+      headToHead: st.headToHead,
+      scheduleStrength: Math.round(sosNorm * 100),
+    };
+  });
+};
+
 // --- SCHEDULE STRENGTH (SoS) CALCULATION HELPER ---
 const calculateScheduleStrength = (playerId, rosterData, historyData, totalLevels = 5, mode = 'smart_ladder') => {
   const opponentIds = new Set();
 
   historyData.forEach(match => {
-    const isTeamA = match.teamAPlayerIds.includes(playerId);
-    const isTeamB = match.teamBPlayerIds.includes(playerId);
+    const isTeamA = (match.teamAPlayerIds || []).includes(playerId);
+    const isTeamB = (match.teamBPlayerIds || []).includes(playerId);
 
     if (isTeamA) {
-      match.teamBPlayerIds.forEach(id => opponentIds.add(id));
+      (match.teamBPlayerIds || []).forEach(id => opponentIds.add(id));
     } else if (isTeamB) {
-      match.teamAPlayerIds.forEach(id => opponentIds.add(id));
+      (match.teamAPlayerIds || []).forEach(id => opponentIds.add(id));
     }
   });
 
@@ -145,8 +304,8 @@ const calculateWilsonScoreLowerBound = (wins, totalGames, z = 1.28) => {
   return Math.max(0, numerator / denominator);
 };
 
-// --- CORE BAYESIAN & WILSON RANKING METRIC CALCULATOR ---
-const calculateAdvancedPlayerMetrics = (player, matchHistory = [], mode = 'smart_ladder', totalLevels = 5) => {
+// --- CORE BAYESIAN, WILSON & COMPETITIVE RATING CALCULATOR ---
+const calculateAdvancedPlayerMetrics = (player, matchHistory = [], mode = 'smart_ladder', totalLevels = 5, ratingBounds = { min: 1050, max: 1450 }) => {
   const games = player.gamesPlayed || 0;
   const wins = player.wins || 0;
   const rawWinRate = games > 0 ? (wins / games) : 0;
@@ -156,15 +315,22 @@ const calculateAdvancedPlayerMetrics = (player, matchHistory = [], mode = 'smart
   const bayesianWinRate = (wins + (m * mu)) / (games + m);
 
   const wilsonScore = calculateWilsonScoreLowerBound(wins, games, 1.28);
-  const sosBonus = ((player.scheduleStrength || 0) / 100) * 0.15;
+
+  const rating = player.rating ?? DEFAULT_RATING;
+  const span = Math.max(1, ratingBounds.max - ratingBounds.min);
+  const ratingNorm = clamp01((rating - ratingBounds.min) / span);
+  const sampleRamp = Math.min(1, games / 5);
+  const sosNorm = clamp01((player.scheduleStrength || 0) / 100);
+  const levelScore = totalLevels > 1
+    ? clamp01(((player.level || 1) - 1) / (totalLevels - 1))
+    : 0;
 
   let finalScore;
   if (mode === 'smart_ladder') {
-    const levelScore = totalLevels > 1
-      ? Math.max(0, Math.min(1, ((player.level || 1) - 1) / (totalLevels - 1)))
-      : 0;
-    finalScore = (wilsonScore * 0.65) + (levelScore * 0.20) + sosBonus;
+    const weightedRating = ratingNorm * sampleRamp;
+    finalScore = (weightedRating * 0.45) + (wilsonScore * 0.25) + (levelScore * 0.15) + (sosNorm * 0.15);
   } else {
+    const sosBonus = sosNorm * 0.15;
     const k = 0.25;
     const participationMultiplier = 1 - Math.exp(-k * games);
     finalScore = (rawWinRate * 0.45) + (bayesianWinRate * participationMultiplier * 0.40) + sosBonus;
@@ -181,6 +347,7 @@ const calculateAdvancedPlayerMetrics = (player, matchHistory = [], mode = 'smart
     rawWinRate,
     bayesianWinRate,
     wilsonScore,
+    ratingNorm,
     finalScore,
     isQualified,
     avgWaitTimeSec
@@ -282,12 +449,12 @@ export default function App() {
     const saved = localStorage.getItem('pickleq_roster');
     if (saved) return JSON.parse(saved);
     return [
-      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, level: 1, startLevel: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, headToHead: {}, scheduleStrength: 0 },
-      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, level: 1, startLevel: 1, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, headToHead: {}, scheduleStrength: 0 },
-      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, level: 1, startLevel: 1, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, headToHead: {}, scheduleStrength: 0 },
-      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, level: 1, startLevel: 1, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, headToHead: {}, scheduleStrength: 0 },
-      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, level: 1, startLevel: 1, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, headToHead: {}, scheduleStrength: 0 },
-      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, level: 1, startLevel: 1, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, headToHead: {}, scheduleStrength: 0 },
+      { id: '1', name: 'Alex Rivera', gamesPlayed: 6, wins: 5, losses: 1, winStreak: 3, lossStreak: 0, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: '2', checkedInAt: Date.now() - 620000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
+      { id: '2', name: 'Jordan Chen', gamesPlayed: 6, wins: 4, losses: 2, winStreak: 1, lossStreak: 0, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 1, courtGames: {}, timePlayedSec: 1800, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: '1', checkedInAt: Date.now() - 510000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
+      { id: '3', name: 'Sam Taylor', gamesPlayed: 2, wins: 2, losses: 0, winStreak: 2, lossStreak: 0, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 2, courtGames: {}, timePlayedSec: 600, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 415000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
+      { id: '4', name: 'Morgan Smith', gamesPlayed: 5, wins: 3, losses: 2, winStreak: 0, lossStreak: 0, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 2, courtGames: {}, timePlayedSec: 1500, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 305000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
+      { id: '5', name: 'Chris Lee', gamesPlayed: 1, wins: 1, losses: 0, winStreak: 1, lossStreak: 0, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 3, courtGames: {}, timePlayedSec: 300, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 210000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
+      { id: '6', name: 'Pat Gomez', gamesPlayed: 5, wins: 1, losses: 4, winStreak: 0, lossStreak: 2, level: 1, startLevel: 1, rating: DEFAULT_RATING, assignedCourt: 3, courtGames: {}, timePlayedSec: 1500, totalWaitTimeSec: 0, isCheckedIn: true, partnerId: null, checkedInAt: Date.now() - 95000, lastMatchAt: null, headToHead: {}, scheduleStrength: 0 },
     ];
   });
 
@@ -374,7 +541,7 @@ export default function App() {
     setLoginPassword('');
   };
 
-  // --- COMPETITIVE RANKING LOGIC (Smart Ladder blends Wilson + Level + SoS + Level Climb) ---
+  // --- COMPETITIVE RANKING LOGIC (Elo Rating + Confidence Ramp + Wilson + Level + SoS) ---
   const rankedRoster = useMemo(() => {
     const getHeadToHeadWinner = (playerA, playerB) => {
       if (!playerA.headToHead || !playerB.headToHead) return 0;
@@ -390,10 +557,16 @@ export default function App() {
 
     const getLevelClimb = (player) => (player.level || 1) - (player.startLevel || player.level || 1);
 
-    const eligibleRoster = roster.map(player => {
-      const metrics = calculateAdvancedPlayerMetrics(player, matchHistory, queueMode, totalLevelCount);
+    const eligibleBase = roster.filter((p) => p.isCheckedIn || p.gamesPlayed > 0);
+    const ratings = eligibleBase.map((p) => p.rating ?? DEFAULT_RATING);
+    const ratingBounds = ratings.length > 0
+      ? { min: Math.min(...ratings, 1050), max: Math.max(...ratings, 1350) }
+      : { min: 1050, max: 1350 };
+
+    const eligibleRoster = eligibleBase.map(player => {
+      const metrics = calculateAdvancedPlayerMetrics(player, matchHistory, queueMode, totalLevelCount, ratingBounds);
       return { ...player, ...metrics, levelClimb: getLevelClimb(player) };
-    }).filter((p) => p.isCheckedIn || p.gamesPlayed > 0);
+    });
 
     const sorted = [...eligibleRoster].sort((a, b) => {
       if (a.isQualified !== b.isQualified) {
@@ -415,14 +588,16 @@ export default function App() {
         return (b.level || 1) - (a.level || 1);
       } else if (queueMode === 'smart_ladder') {
         if (Math.abs(a.finalScore - b.finalScore) > 0.0001) return b.finalScore - a.finalScore;
+        if ((b.rating ?? DEFAULT_RATING) !== (a.rating ?? DEFAULT_RATING)) return (b.rating ?? DEFAULT_RATING) - (a.rating ?? DEFAULT_RATING);
         if ((b.level || 1) !== (a.level || 1)) return (b.level || 1) - (a.level || 1);
         if (b.levelClimb !== a.levelClimb) return b.levelClimb - a.levelClimb;
-        if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
-        if (a.gamesPlayed !== b.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
         const sosA = a.scheduleStrength || 0;
         const sosB = b.scheduleStrength || 0;
         if (sosA !== sosB) return sosB - sosA;
-        return getHeadToHeadWinner(a, b);
+        const h2h = getHeadToHeadWinner(a, b);
+        if (h2h !== 0) return h2h;
+        if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
+        return (b.gamesPlayed || 0) - (a.gamesPlayed || 0);
       } else {
         if (b.level !== a.level) return b.level - a.level;
         if (Math.abs(a.rawWinRate - b.rawWinRate) > 0.0001) return b.rawWinRate - a.rawWinRate;
@@ -445,7 +620,7 @@ export default function App() {
         const isDifferent = queueMode === 'dependent'
           ? (prev.isQualified !== player.isQualified || prevCourt !== currCourt || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0 || prev.level !== player.level)
           : queueMode === 'smart_ladder'
-          ? (prev.isQualified !== player.isQualified || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || prev.level !== player.level || prev.levelClimb !== player.levelClimb || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0)
+          ? (prev.isQualified !== player.isQualified || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || (prev.rating ?? DEFAULT_RATING) !== (player.rating ?? DEFAULT_RATING) || prev.level !== player.level || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0)
           : (prev.isQualified !== player.isQualified || prev.level !== player.level || Math.abs(prev.finalScore - player.finalScore) > 0.0001 || (prev.scheduleStrength || 0) !== (player.scheduleStrength || 0) || getHeadToHeadWinner(prev, player) !== 0);
 
         if (isDifferent) {
@@ -482,7 +657,7 @@ export default function App() {
     if (!targetPlayer) return { player: null, matches: [] };
 
     const matches = matchHistory.filter(m => 
-      m.teamAPlayerIds.includes(targetPlayer.id) || m.teamBPlayerIds.includes(targetPlayer.id)
+      (m.teamAPlayerIds || []).includes(targetPlayer.id) || (m.teamBPlayerIds || []).includes(targetPlayer.id)
     );
 
     return { player: targetPlayer, matches };
@@ -713,7 +888,7 @@ export default function App() {
           leaderboard: rankedRoster
             .filter(p => p.gamesPlayed > 0)
             .map(p => ({
-              rank: p.calculatedRank, name: p.name, level: p.level, assignedCourt: p.assignedCourt || null,
+              rank: p.calculatedRank, name: p.name, level: p.level, rating: p.rating ?? DEFAULT_RATING, assignedCourt: p.assignedCourt || null,
               gamesPlayed: p.gamesPlayed, wins: p.wins, losses: p.losses,
               winRate: p.rawWinRate || 0, finalScore: p.finalScore || 0,
               isQualified: !!p.isQualified, timePlayedSec: p.timePlayedSec || 0,
@@ -759,14 +934,19 @@ export default function App() {
       gamesPlayed: 0, 
       wins: 0,
       losses: 0,
+      winStreak: 0,
+      lossStreak: 0,
       level: startLvl,
       startLevel: startLvl,
+      rating: DEFAULT_RATING + (startLvl - 1) * 35,
       assignedCourt: 1,
       courtGames: {},
       timePlayedSec: 0,
+      totalWaitTimeSec: 0,
       isCheckedIn: false,
       partnerId: null,
       checkedInAt: null,
+      lastMatchAt: null,
       headToHead: {},
       scheduleStrength: 0
     };
@@ -795,14 +975,19 @@ export default function App() {
         gamesPlayed: 0,
         wins: 0,
         losses: 0,
+        winStreak: 0,
+        lossStreak: 0,
         level: startLvl,
         startLevel: startLvl,
+        rating: DEFAULT_RATING + (startLvl - 1) * 35,
         assignedCourt: 1,
         courtGames: {},
         timePlayedSec: 0,
+        totalWaitTimeSec: 0,
         isCheckedIn: false,
         partnerId: null,
         checkedInAt: null,
+        lastMatchAt: null,
         headToHead: {},
         scheduleStrength: 0
       });
@@ -834,6 +1019,7 @@ export default function App() {
 
   const handleToggleCheckIn = (playerId) => {
     const startLvl = defaultCheckInLevel;
+    const nowTs = Date.now();
     setRoster((prev) => {
       const target = prev.find((p) => p.id === playerId);
       if (!target) return prev;
@@ -844,12 +1030,22 @@ export default function App() {
       return prev.map((p) => {
         if (p.id === playerId || (partnerId && p.id === partnerId)) {
           const isFirstCheckIn = nextState && p.gamesPlayed === 0;
+          const activeWaitSec = (!nextState && p.checkedInAt)
+            ? Math.max(0, Math.floor((nowTs - p.checkedInAt) / 1000))
+            : 0;
+          const prevWaitSec = p.totalWaitTimeSec || 0;
+          const updatedWaitSec = !nextState
+            ? Math.max(0, prevWaitSec - Math.min(prevWaitSec, activeWaitSec))
+            : prevWaitSec;
+
           return {
             ...p,
             isCheckedIn: nextState,
             level: isFirstCheckIn ? startLvl : p.level,
             startLevel: isFirstCheckIn ? startLvl : (p.startLevel || p.level || startLvl),
-            checkedInAt: nextState ? Date.now() : null
+            rating: isFirstCheckIn ? DEFAULT_RATING + (startLvl - 1) * 35 : (p.rating ?? DEFAULT_RATING),
+            checkedInAt: nextState ? nowTs : null,
+            totalWaitTimeSec: updatedWaitSec
           };
         }
         return p;
@@ -1011,6 +1207,9 @@ export default function App() {
         const timeA = a.checkedInAt || Date.now();
         const timeB = b.checkedInAt || Date.now();
         if (timeA !== timeB) return timeA - timeB;
+        const lastA = a.lastMatchAt || 0;
+        const lastB = b.lastMatchAt || 0;
+        if (lastA !== lastB) return lastA - lastB;
         if (b.level !== a.level) return b.level - a.level;
         return (b.wins || 0) - (a.wins || 0);
       });
@@ -1032,29 +1231,30 @@ export default function App() {
   const countPastPartnerships = (playerAId, playerBId, history) => {
     let count = 0;
     history.forEach(match => {
-      const inTeamA = match.teamAPlayerIds.includes(playerAId) && match.teamAPlayerIds.includes(playerBId);
-      const inTeamB = match.teamBPlayerIds.includes(playerAId) && match.teamBPlayerIds.includes(playerBId);
+      const inTeamA = (match.teamAPlayerIds || []).includes(playerAId) && (match.teamAPlayerIds || []).includes(playerBId);
+      const inTeamB = (match.teamBPlayerIds || []).includes(playerAId) && (match.teamBPlayerIds || []).includes(playerBId);
       if (inTeamA || inTeamB) count++;
     });
     return count;
   };
 
-  // --- PAIRS FOUR SELECTED PLAYERS INTO BALANCED TEAMS ---
+  // --- PAIRS FOUR SELECTED PLAYERS INTO BALANCED TEAMS (LEVEL + RATING/SoS + PARTNER-AWARE) ---
   const pairFourPlayersIntoTeams = (fourPlayers) => {
     if (fourPlayers.length < 4) return { teamA: [], teamB: [], valid: false };
     const topFour = fourPlayers.slice(0, 4);
 
-    const byLevel = [...topFour].sort((a, b) => b.level - a.level);
+    const strengthOf = (p) => (p.level || 1) * 10 + ((p.rating ?? DEFAULT_RATING) - DEFAULT_RATING) / 40 + ((p.scheduleStrength || 0) / 100) * 3;
+    const byStrength = [...topFour].sort((a, b) => strengthOf(b) - strengthOf(a));
 
     const candidateConfigs = [
-      { teamA: [byLevel[0], byLevel[3]], teamB: [byLevel[1], byLevel[2]] },
+      { teamA: [byStrength[0], byStrength[3]], teamB: [byStrength[1], byStrength[2]] },
       { teamA: [topFour[0], topFour[2]], teamB: [topFour[1], topFour[3]] },
       { teamA: [topFour[0], topFour[3]], teamB: [topFour[1], topFour[2]] },
       { teamA: [topFour[0], topFour[1]], teamB: [topFour[2], topFour[3]] },
     ];
 
     let bestConfig = null;
-    let minRepeats = Infinity;
+    let bestCost = Infinity;
 
     for (const config of candidateConfigs) {
       let validConfig = true;
@@ -1073,14 +1273,19 @@ export default function App() {
         countPastPartnerships(config.teamA[0].id, config.teamA[1].id, matchHistory) +
         countPastPartnerships(config.teamB[0].id, config.teamB[1].id, matchHistory);
 
-      if (repeatCount < minRepeats) {
-        minRepeats = repeatCount;
+      const sumA = strengthOf(config.teamA[0]) + strengthOf(config.teamA[1]);
+      const sumB = strengthOf(config.teamB[0]) + strengthOf(config.teamB[1]);
+      const balanceGap = Math.abs(sumA - sumB);
+      const cost = repeatCount * 100 + balanceGap;
+
+      if (cost < bestCost) {
+        bestCost = cost;
         bestConfig = { teamA: config.teamA, teamB: config.teamB, valid: true };
       }
     }
 
     if (!bestConfig) {
-      bestConfig = { teamA: [byLevel[0], byLevel[3]], teamB: [byLevel[1], byLevel[2]], valid: true };
+      bestConfig = { teamA: [byStrength[0], byStrength[3]], teamB: [byStrength[1], byStrength[2]], valid: true };
     }
 
     return bestConfig;
@@ -1092,35 +1297,77 @@ export default function App() {
     return pairFourPlayersIntoTeams(queueSource.slice(0, 4));
   };
 
-  // --- SMART QUEUE + LADDER CANDIDATE MATCHES ---
+  // --- SMART QUEUE + LADDER CANDIDATE MATCHES (TIGHT LEVEL WINDOW + PARTNER DUO GROUPING) ---
   const getCandidateMatchesSmartLadder = () => {
     const candidateMatches = [];
     let remainingQueue = [...unifiedSmartQueue];
+    const MAX_SPREAD = 2;
+    const LONG_WAIT_SEC = 600;
 
     while (remainingQueue.length >= 4) {
       const anchor = remainingQueue[0];
-      const others = remainingQueue.slice(1);
+      const anchorLvl = anchor.level || defaultCheckInLevel;
+      const anchorWaitSec = anchor.checkedInAt ? Math.floor((now - anchor.checkedInAt) / 1000) : 0;
 
-      const nearestThree = [...others]
-        .sort((a, b) => {
-          const gamesA = a.gamesPlayed || 0;
-          const gamesB = b.gamesPlayed || 0;
-          if (gamesA === 0 && gamesB > 0) return -1;
-          if (gamesA > 0 && gamesB === 0) return 1;
+      const selectedFour = [anchor];
+      const usedIds = new Set([anchor.id]);
 
-          const distA = Math.abs((a.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
-          const distB = Math.abs((b.level || defaultCheckInLevel) - (anchor.level || defaultCheckInLevel));
-          if (distA !== distB) return distA - distB;
+      if (anchor.partnerId) {
+        const partner = remainingQueue.find(
+          (p) => p.id === anchor.partnerId && !usedIds.has(p.id) && Math.abs((p.level || defaultCheckInLevel) - anchorLvl) <= 1
+        );
+        if (partner) {
+          selectedFour.push(partner);
+          usedIds.add(partner.id);
+        }
+      }
 
-          const timeA = a.checkedInAt || Date.now();
-          const timeB = b.checkedInAt || Date.now();
-          if (timeA !== timeB) return timeA - timeB;
+      const others = remainingQueue.filter((p) => !usedIds.has(p.id));
+      const tightPool = others.filter((p) => Math.abs((p.level || defaultCheckInLevel) - anchorLvl) <= MAX_SPREAD);
+      const candidatePool = (tightPool.length >= 4 - selectedFour.length || anchorWaitSec < LONG_WAIT_SEC) && tightPool.length >= 4 - selectedFour.length
+        ? tightPool
+        : others;
 
-          return (b.level || defaultCheckInLevel) - (a.level || defaultCheckInLevel);
-        })
-        .slice(0, 3);
+      const needed = 4 - selectedFour.length;
+      const sortedCandidates = [...candidatePool].sort((a, b) => {
+        const gamesA = a.gamesPlayed || 0;
+        const gamesB = b.gamesPlayed || 0;
+        if (gamesA === 0 && gamesB > 0) return -1;
+        if (gamesA > 0 && gamesB === 0) return 1;
 
-      const selectedFour = [anchor, ...nearestThree];
+        const distA = Math.abs((a.level || defaultCheckInLevel) - anchorLvl);
+        const distB = Math.abs((b.level || defaultCheckInLevel) - anchorLvl);
+        if (distA !== distB) return distA - distB;
+
+        const sosDiff = (b.scheduleStrength || 0) - (a.scheduleStrength || 0);
+        if (Math.abs(sosDiff) >= 15) return sosDiff;
+
+        const timeA = a.checkedInAt || Date.now();
+        const timeB = b.checkedInAt || Date.now();
+        if (timeA !== timeB) return timeA - timeB;
+
+        return (b.level || defaultCheckInLevel) - (a.level || defaultCheckInLevel);
+      });
+
+      for (const cand of sortedCandidates) {
+        if (selectedFour.length >= 4) break;
+        if (usedIds.has(cand.id)) continue;
+        selectedFour.push(cand);
+        usedIds.add(cand.id);
+
+        if (cand.partnerId && selectedFour.length < 4) {
+          const candPartner = remainingQueue.find(
+            (p) => p.id === cand.partnerId && !usedIds.has(p.id) && Math.abs((p.level || defaultCheckInLevel) - anchorLvl) <= 1
+          );
+          if (candPartner) {
+            selectedFour.push(candPartner);
+            usedIds.add(candPartner.id);
+          }
+        }
+      }
+
+      if (selectedFour.length < 4) break;
+
       const match = pairFourPlayersIntoTeams(selectedFour);
       if (!match.valid) break;
 
@@ -1129,12 +1376,11 @@ export default function App() {
 
       candidateMatches.push({
         level: avgLevel,
-        anchorLevel: anchor.level || defaultCheckInLevel,
+        anchorLevel: anchorLvl,
         matchData: match,
         minCheckedInAt
       });
 
-      const usedIds = new Set(selectedFour.map((p) => p.id));
       remainingQueue = remainingQueue.filter((p) => !usedIds.has(p.id));
     }
 
@@ -1212,7 +1458,7 @@ export default function App() {
       })
       .filter(Boolean)
       .slice(0, 2);
-  }, [queueMode, isIndependentCategory, courts, roster, matchHistory, totalLevelCount, activeCourtPlayerIds, unifiedSmartQueue]);
+  }, [queueMode, isIndependentCategory, courts, roster, matchHistory, totalLevelCount, activeCourtPlayerIds, unifiedSmartQueue, now]);
 
   const generateMatchForCourt = (courtId) => {
     if (!sessionActive) {
@@ -1302,162 +1548,68 @@ export default function App() {
     setCourts((prevCourts) => {
       const courtIndex = prevCourts.findIndex((c) => c.id === courtId);
       const currentCourt = prevCourts[courtIndex];
+      const matchTimestamp = Date.now();
 
       const durationSec = currentCourt.startTime
-        ? Math.round((Date.now() - currentCourt.startTime) / 1000)
+        ? Math.round((matchTimestamp - currentCourt.startTime) / 1000)
         : 0;
 
       const winners = winningTeamKey === 'A' ? currentCourt.teamA : currentCourt.teamB;
       const losers = winningTeamKey === 'A' ? currentCourt.teamB : currentCourt.teamA;
 
-      const updatedPlayerMap = new Map();
+      const newMatchRecord = {
+        id: Date.now().toString(),
+        matchNumber: totalMatches + 1,
+        courtId: currentCourt.id,
+        courtName: currentCourt.name,
+        level: currentCourt.level || defaultCheckInLevel,
+        queueMode,
+        teamAPlayerIds: currentCourt.teamA.map(p => p.id),
+        teamBPlayerIds: currentCourt.teamB.map(p => p.id),
+        teamA: currentCourt.teamA.map(p => p.name),
+        teamB: currentCourt.teamB.map(p => p.name),
+        firstServe: currentCourt.firstServe,
+        winningTeam: winningTeamKey,
+        durationSec,
+        timestamp: matchTimestamp
+      };
 
-      if (isIndependentCategory) {
-        const calculateNewLevel = (currentLevel, isWinner) => {
-          const baseLvl = currentLevel || defaultCheckInLevel;
-          if (isWinner) {
-            return baseLvl < totalLevelCount ? baseLvl + 1 : baseLvl;
-          } else {
-            return baseLvl > 1 ? baseLvl - 1 : 1;
+      const updatedHistory = [newMatchRecord, ...matchHistory];
+      setMatchHistory(updatedHistory);
+
+      const winnerIds = new Set(winners.map((p) => p.id));
+      const loserIds = new Set(losers.map((p) => p.id));
+
+      setRoster((prevRoster) => {
+        const replayed = rebuildCompetitiveStats(prevRoster, updatedHistory, totalLevelCount, queueMode, defaultCheckInLevel);
+        return replayed.map((player) => {
+          const isParticipant = winnerIds.has(player.id) || loserIds.has(player.id);
+          if (!isParticipant) return player;
+
+          const waitAddedSec = player.checkedInAt ? Math.max(0, Math.floor((matchTimestamp - player.checkedInAt) / 1000)) : 0;
+          let nextCourt = player.assignedCourt;
+          let nextCourtGames = player.courtGames || {};
+
+          if (!isIndependentCategory) {
+            const isWinner = winnerIds.has(player.id);
+            if (courtId === 1) nextCourt = isWinner ? 1 : 2;
+            else if (courtId === totalCourtCount) nextCourt = isWinner ? courtId - 1 : courtId;
+            else nextCourt = isWinner ? courtId - 1 : courtId + 1;
+            nextCourtGames = { ...nextCourtGames, [courtId]: (nextCourtGames[courtId] || 0) + 1 };
           }
-        };
 
-        winners.forEach((p) => {
-          const existing = updatedPlayerMap.get(p.id) || {};
-          const baseLvl = queueMode === 'smart_ladder' ? (p.level || defaultCheckInLevel) : (currentCourt.level || p.level || 1);
-          updatedPlayerMap.set(p.id, { ...existing, isWinner: true, newLevel: calculateNewLevel(baseLvl, true) });
-        });
-
-        losers.forEach((p) => {
-          const existing = updatedPlayerMap.get(p.id) || {};
-          const baseLvl = queueMode === 'smart_ladder' ? (p.level || defaultCheckInLevel) : (currentCourt.level || p.level || 1);
-          updatedPlayerMap.set(p.id, { ...existing, isWinner: false, newLevel: calculateNewLevel(baseLvl, false) });
-        });
-
-        const newMatchRecord = {
-          id: Date.now().toString(),
-          matchNumber: totalMatches + 1,
-          courtId: currentCourt.id,
-          courtName: currentCourt.name,
-          level: currentCourt.level || defaultCheckInLevel,
-          teamAPlayerIds: currentCourt.teamA.map(p => p.id),
-          teamBPlayerIds: currentCourt.teamB.map(p => p.id),
-          teamA: currentCourt.teamA.map(p => p.name),
-          teamB: currentCourt.teamB.map(p => p.name),
-          firstServe: currentCourt.firstServe,
-          winningTeam: winningTeamKey,
-          durationSec,
-          timestamp: Date.now()
-        };
-
-        const updatedHistory = [newMatchRecord, ...matchHistory];
-        setMatchHistory(updatedHistory);
-
-        setRoster((prevRoster) => {
-          const intermediateRoster = prevRoster.map((player) => {
-            if (updatedPlayerMap.has(player.id)) {
-              const data = updatedPlayerMap.get(player.id);
-              return {
-                ...player,
-                gamesPlayed: player.gamesPlayed + 1,
-                wins: player.wins + (data.isWinner ? 1 : 0),
-                losses: player.losses + (data.isWinner ? 0 : 1),
-                level: data.newLevel,
-                startLevel: player.startLevel || player.level || defaultCheckInLevel,
-                timePlayedSec: (player.timePlayedSec || 0) + durationSec,
-                isCheckedIn: true,
-                checkedInAt: Date.now()
-              };
-            }
-            return player;
-          });
-
-          const finalRoster = intermediateRoster.map(player => {
-            let updatedH2H = { ...(player.headToHead || {}) };
-            winners.forEach(w => {
-              losers.forEach(l => {
-                if (player.id === w.id) {
-                  if (!updatedH2H[l.id]) updatedH2H[l.id] = { winsAgainst: 0, totalAgainst: 0 };
-                  updatedH2H[l.id].winsAgainst += 1;
-                  updatedH2H[l.id].totalAgainst += 1;
-                }
-                if (player.id === l.id) {
-                  if (!updatedH2H[w.id]) updatedH2H[w.id] = { winsAgainst: 0, totalAgainst: 0 };
-                  updatedH2H[w.id].totalAgainst += 1;
-                }
-              });
-            });
-            return { ...player, headToHead: updatedH2H };
-          });
-
-          return finalRoster.map(player => ({
+          return {
             ...player,
-            scheduleStrength: calculateScheduleStrength(player.id, finalRoster, updatedHistory, totalLevelCount, queueMode)
-          }));
+            assignedCourt: nextCourt,
+            courtGames: nextCourtGames,
+            timePlayedSec: (player.timePlayedSec || 0) + durationSec,
+            totalWaitTimeSec: (player.totalWaitTimeSec || 0) + waitAddedSec,
+            isCheckedIn: true,
+            checkedInAt: matchTimestamp,
+            lastMatchAt: matchTimestamp,
+          };
         });
-
-      } else {
-        const getNextCourt = (isWinner) => {
-          if (courtId === 1) return isWinner ? 1 : 2;
-          if (courtId === totalCourtCount) return isWinner ? courtId - 1 : courtId;
-          return isWinner ? courtId - 1 : courtId + 1;
-        };
-
-        winners.forEach((p) => {
-          updatedPlayerMap.set(p.id, { isWinner: true, nextCourt: getNextCourt(true) });
-        });
-
-        losers.forEach((p) => {
-          updatedPlayerMap.set(p.id, { isWinner: false, nextCourt: getNextCourt(false) });
-        });
-
-        const newMatchRecord = {
-          id: Date.now().toString(),
-          matchNumber: totalMatches + 1,
-          courtId: currentCourt.id,
-          courtName: currentCourt.name,
-          level: currentCourt.level || 1,
-          teamAPlayerIds: currentCourt.teamA.map(p => p.id),
-          teamBPlayerIds: currentCourt.teamB.map(p => p.id),
-          teamA: currentCourt.teamA.map(p => p.name),
-          teamB: currentCourt.teamB.map(p => p.name),
-          firstServe: currentCourt.firstServe,
-          winningTeam: winningTeamKey,
-          durationSec,
-          timestamp: Date.now()
-        };
-
-        const updatedHistory = [newMatchRecord, ...matchHistory];
-        setMatchHistory(updatedHistory);
-
-        setRoster((prevRoster) => {
-          const intermediateRoster = prevRoster.map((player) => {
-            if (updatedPlayerMap.has(player.id)) {
-              const { isWinner, nextCourt } = updatedPlayerMap.get(player.id);
-              const currentCourtGames = player.courtGames || {};
-              const prevCourtCount = currentCourtGames[courtId] || 0;
-
-              return {
-                ...player,
-                gamesPlayed: player.gamesPlayed + 1,
-                wins: player.wins + (isWinner ? 1 : 0),
-                losses: player.losses + (isWinner ? 0 : 1),
-                assignedCourt: nextCourt,
-                timePlayedSec: (player.timePlayedSec || 0) + durationSec,
-                courtGames: { ...currentCourtGames, [courtId]: prevCourtCount + 1 },
-                isCheckedIn: true,
-                checkedInAt: Date.now()
-              };
-            }
-            return player;
-          });
-
-          return intermediateRoster.map(player => ({
-            ...player,
-            scheduleStrength: calculateScheduleStrength(player.id, intermediateRoster, updatedHistory, totalLevelCount, queueMode)
-          }));
-        });
-      }
+      });
 
       let newCourts = [...prevCourts];
       newCourts[courtIndex] = { 
@@ -1480,105 +1632,9 @@ export default function App() {
     if (!targetMatch) return;
 
     const newWinningTeam = targetMatch.winningTeam === 'A' ? 'B' : 'A';
-    const matchLevel = targetMatch.level ?? targetMatch.courtId ?? 1;
-    const isLowest = matchLevel === 1;
-    const isHighest = matchLevel === totalLevelCount;
-
     const updatedHistory = matchHistory.map(m => m.id === matchId ? { ...m, winningTeam: newWinningTeam } : m);
 
-    setRoster(prevRoster => {
-      const teamAIds = targetMatch.teamAPlayerIds;
-      const teamBIds = targetMatch.teamBPlayerIds;
-
-      const oldWinners = targetMatch.winningTeam === 'A' ? teamAIds : teamBIds;
-      const oldLosers = targetMatch.winningTeam === 'A' ? teamBIds : teamAIds;
-
-      const updatedRoster = prevRoster.map(player => {
-        let winsChange = 0;
-        let lossesChange = 0;
-        let levelChange = 0;
-        let assignedCourtUpdate = player.assignedCourt;
-
-        if (oldWinners.includes(player.id)) {
-          winsChange = -1;
-          lossesChange = 1;
-          if (isIndependentCategory) {
-            if (totalLevelCount <= 1) {
-              levelChange = 0;
-            } else if (queueMode === 'smart_ladder') {
-              levelChange = player.level === 1 ? -1 : -2;
-            } else if (isLowest || isHighest) {
-              levelChange = -1;
-            } else {
-              levelChange = -2;
-            }
-          } else {
-            const courtId = targetMatch.courtId;
-            const prevNextCourt = courtId === 1 ? 2 : (courtId === totalCourtCount ? courtId : courtId + 1);
-            assignedCourtUpdate = prevNextCourt;
-          }
-        } else if (oldLosers.includes(player.id)) {
-          winsChange = 1;
-          lossesChange = -1;
-          if (isIndependentCategory) {
-            if (totalLevelCount <= 1) {
-              levelChange = 0;
-            } else if (queueMode === 'smart_ladder') {
-              levelChange = player.level === totalLevelCount ? 1 : 2;
-            } else if (isLowest || isHighest) {
-              levelChange = 1;
-            } else {
-              levelChange = 2;
-            }
-          } else {
-            const courtId = targetMatch.courtId;
-            const prevNextCourt = courtId === 1 ? 1 : (courtId === totalCourtCount ? courtId - 1 : courtId);
-            assignedCourtUpdate = prevNextCourt;
-          }
-        }
-
-        if (winsChange !== 0 || lossesChange !== 0) {
-          const newWins = Math.max(0, player.wins + winsChange);
-          const newLosses = Math.max(0, player.losses + lossesChange);
-          let newLevel = player.level;
-
-          if (isIndependentCategory) {
-            newLevel = Math.max(1, Math.min(totalLevelCount, player.level + levelChange));
-          }
-
-          let updatedH2H = { ...(player.headToHead || {}) };
-          if (oldWinners.includes(player.id)) {
-            oldLosers.forEach(oppId => {
-              if (updatedH2H[oppId]) {
-                updatedH2H[oppId].winsAgainst = Math.max(0, updatedH2H[oppId].winsAgainst - 1);
-              }
-            });
-          } else if (oldLosers.includes(player.id)) {
-            oldWinners.forEach(oppId => {
-              if (!updatedH2H[oppId]) updatedH2H[oppId] = { winsAgainst: 0, totalAgainst: 1 };
-              updatedH2H[oppId].winsAgainst += 1;
-            });
-          }
-
-          return {
-            ...player,
-            wins: newWins,
-            losses: newLosses,
-            level: newLevel,
-            assignedCourt: assignedCourtUpdate,
-            headToHead: updatedH2H,
-            checkedInAt: Date.now()
-          };
-        }
-        return player;
-      });
-
-      return updatedRoster.map(player => ({
-        ...player,
-        scheduleStrength: calculateScheduleStrength(player.id, updatedRoster, updatedHistory, totalLevelCount, queueMode)
-      }));
-    });
-
+    setRoster(prevRoster => rebuildCompetitiveStats(prevRoster, updatedHistory, totalLevelCount, queueMode, defaultCheckInLevel));
     setMatchHistory(updatedHistory);
   };
 
@@ -2726,7 +2782,6 @@ Morgan Smith"
             {/* QUEUES SECTION: SEPARATE LONGEST-WAIT PRIORITY VIEW + SEPARATE PER-LEVEL QUEUES */}
             {queueMode === 'smart_ladder' && (
               <div className="space-y-6 pt-4 border-t border-gray-200">
-                {/* SEPARATE VIEW: PRIORITIZED LONGEST WAITING TIME (0-GAME / NEW FIRST) */}
                 <div className="space-y-3">
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                     <div>
@@ -2793,7 +2848,6 @@ Morgan Smith"
                   </div>
                 </div>
 
-                {/* SEPARATE DISPLAY BY LEVEL */}
                 <div className="space-y-3">
                   <div>
                     <h2 className="text-lg md:text-xl font-bold text-gray-900 flex items-center gap-2">
@@ -3238,7 +3292,7 @@ Morgan Smith"
                   </div>
                   <p className="text-[11px] text-gray-500 mt-0.5">
                     {queueMode === 'smart_ladder'
-                      ? 'Ranked by Wilson score (65%), Ladder Level (20%), and Level-Aware SoS (15%), with Level Climb, H2H, and Win % tie-breakers.'
+                      ? 'Competitive score: Rating × confidence ramp (45%), Wilson lower bound (25%), Level (15%), and normalized SoS (15%).'
                       : 'Ranked by Rating Score (Win/Loss %, Games Played volume, Strength of Schedule, H2H, and Level).'}
                   </p>
                 </div>
@@ -3435,10 +3489,12 @@ Morgan Smith"
                             </span>
                           )}
                         </div>
-                        <div className="text-xs font-semibold text-gray-500 flex items-center gap-3">
+                        <div className="text-xs font-semibold text-gray-500 flex items-center gap-3 flex-wrap">
                           <span>Games Played: <strong className="text-cyan-700">{searchedPlayerMatches.player.gamesPlayed}</strong></span>
                           <span>•</span>
                           <span>Record: <strong className="text-emerald-600">{searchedPlayerMatches.player.wins}W</strong> - <strong className="text-rose-600">{searchedPlayerMatches.player.losses}L</strong></span>
+                          <span>•</span>
+                          <span>Rating: <strong className="text-indigo-700">{searchedPlayerMatches.player.rating ?? DEFAULT_RATING}</strong></span>
                           <span>•</span>
                           <span>{isIndependentCategory ? 'Level:' : 'Court:'} <strong className="text-cyan-700">{isIndependentCategory ? searchedPlayerMatches.player.level : searchedPlayerMatches.player.assignedCourt}</strong></span>
                         </div>
@@ -3459,7 +3515,7 @@ Morgan Smith"
                       ) : (
                         <div className="grid grid-cols-1 gap-3">
                           {searchedPlayerMatches.matches.map((match) => {
-                            const isTeamA = match.teamAPlayerIds.includes(searchedPlayerMatches.player.id);
+                            const isTeamA = (match.teamAPlayerIds || []).includes(searchedPlayerMatches.player.id);
                             const myTeamNames = isTeamA ? match.teamA : match.teamB;
                             const opponentTeamNames = isTeamA ? match.teamB : match.teamA;
                             const partnerNames = myTeamNames.filter(n => n !== searchedPlayerMatches.player.name);
@@ -3512,7 +3568,7 @@ Morgan Smith"
                   <History className="w-5 h-5 text-cyan-600"/> Match History Logs
                 </h2>
                 <p className="text-gray-500 text-xs mt-1">
-                  All recorded matches for this session. You can swap match winners if a score was logged incorrectly.
+                  All recorded matches for this session. Swapping a winner replays ratings, SoS, H2H, and levels cleanly.
                 </p>
               </div>
             </div>
@@ -3602,7 +3658,6 @@ Morgan Smith"
               </span>
             </div>
 
-            {/* ON COURT NOW */}
             <div>
               <div className="flex items-center gap-2 mb-3">
                 <CircleDot className="w-4 h-4 text-cyan-600"/>
@@ -3671,7 +3726,6 @@ Morgan Smith"
               )}
             </div>
 
-            {/* UP NEXT */}
             <div>
               <div className="flex items-center gap-2 mb-3">
                 <ListOrdered className="w-4 h-4 text-amber-500"/>
@@ -3733,7 +3787,6 @@ Morgan Smith"
               )}
             </div>
 
-            {/* CURRENT LEADERBOARD */}
             <div>
               <div className="flex items-center gap-2 mb-3">
                 <Trophy className="w-4 h-4 text-amber-500"/>
