@@ -427,6 +427,12 @@ export default function App() {
   const [editingCourtId, setEditingCourtId] = useState(null);
   const [tempCourtName, setTempCourtName] = useState('');
 
+  // Swap pairs state for Match Logs & Active Courts
+  const [swappingMatchId, setSwappingMatchId] = useState(null);
+  const [swapSelection, setSwapSelection] = useState({ aIdx: 0, bIdx: 0 });
+  const [swappingCourtId, setSwappingCourtId] = useState(null);
+  const [courtSwapSelection, setCourtSwapSelection] = useState({ aIdx: 0, bIdx: 0 });
+
   const [partnerP1, setPartnerP1] = useState('');
   const [partnerP2, setPartnerP2] = useState('');
 
@@ -1638,6 +1644,55 @@ export default function App() {
     setMatchHistory(updatedHistory);
   };
 
+  const handleSwapMatchPairs = (matchId, aIdx = 0, bIdx = 0) => {
+    const targetMatch = matchHistory.find(m => m.id === matchId);
+    if (!targetMatch) return;
+
+    const newTeamA = [...targetMatch.teamA];
+    const newTeamB = [...targetMatch.teamB];
+    const newTeamAIds = [...(targetMatch.teamAPlayerIds || [])];
+    const newTeamBIds = [...(targetMatch.teamBPlayerIds || [])];
+
+    if (aIdx >= newTeamA.length || bIdx >= newTeamB.length) return;
+
+    [newTeamA[aIdx], newTeamB[bIdx]] = [newTeamB[bIdx], newTeamA[aIdx]];
+
+    if (aIdx < newTeamAIds.length && bIdx < newTeamBIds.length) {
+      [newTeamAIds[aIdx], newTeamBIds[bIdx]] = [newTeamBIds[bIdx], newTeamAIds[aIdx]];
+    }
+
+    const updatedHistory = matchHistory.map(m =>
+      m.id === matchId
+        ? {
+            ...m,
+            teamA: newTeamA,
+            teamB: newTeamB,
+            teamAPlayerIds: newTeamAIds,
+            teamBPlayerIds: newTeamBIds,
+          }
+        : m
+    );
+
+    setRoster(prevRoster => rebuildCompetitiveStats(prevRoster, updatedHistory, totalLevelCount, queueMode, defaultCheckInLevel));
+    setMatchHistory(updatedHistory);
+    setSwappingMatchId(null);
+  };
+
+  const handleSwapCourtPairs = (courtId, aIdx = 0, bIdx = 0) => {
+    setCourts(prevCourts =>
+      prevCourts.map(c => {
+        if (c.id !== courtId) return c;
+        const newTeamA = [...c.teamA];
+        const newTeamB = [...c.teamB];
+        if (aIdx >= newTeamA.length || bIdx >= newTeamB.length) return c;
+
+        [newTeamA[aIdx], newTeamB[bIdx]] = [newTeamB[bIdx], newTeamA[aIdx]];
+        return { ...c, teamA: newTeamA, teamB: newTeamB };
+      })
+    );
+    setSwappingCourtId(null);
+  };
+
   const handleResetSession = () => {
     if (window.confirm("Reset all session data, courts, and queues?")) {
       localStorage.clear();
@@ -2732,13 +2787,62 @@ Morgan Smith"
                             </div>
                           </div>
 
-                          <div className="pt-2">
-                            <div className="text-center mb-3">
+                          <div className="pt-2 space-y-2">
+                            <div className="text-center mb-1">
                               <span className="text-[11px] text-gray-400 font-bold uppercase tracking-wider">Elapsed Time: </span>
                               <span className="text-xs font-mono font-bold text-gray-700">
                                 {formatDuration(court.startTime ? Math.floor((now - court.startTime) / 1000) : 0)}
                               </span>
                             </div>
+
+                            <div className="flex justify-center">
+                              <button
+                                onClick={() => {
+                                  if (swappingCourtId === court.id) {
+                                    setSwappingCourtId(null);
+                                  } else {
+                                    setSwappingCourtId(court.id);
+                                    setCourtSwapSelection({ aIdx: 0, bIdx: 0 });
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 cursor-pointer shadow-2xs"
+                                title="Swap players between Team A and Team B"
+                              >
+                                <Repeat className="w-3 h-3"/> {swappingCourtId === court.id ? 'Cancel Swap' : 'Swap Pairs'}
+                              </button>
+                            </div>
+
+                            {swappingCourtId === court.id && court.teamA.length > 0 && court.teamB.length > 0 && (
+                              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 flex flex-col gap-2 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={courtSwapSelection.aIdx}
+                                    onChange={(e) => setCourtSwapSelection(s => ({ ...s, aIdx: Number(e.target.value) }))}
+                                    className="flex-1 bg-white border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-bold text-cyan-900 outline-none"
+                                  >
+                                    {court.teamA.map((p, i) => (
+                                      <option key={`csa-${p.id}`} value={i}>{p.name}</option>
+                                    ))}
+                                  </select>
+                                  <span className="text-[10px] font-black text-amber-700">⇄</span>
+                                  <select
+                                    value={courtSwapSelection.bIdx}
+                                    onChange={(e) => setCourtSwapSelection(s => ({ ...s, bIdx: Number(e.target.value) }))}
+                                    className="flex-1 bg-white border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-bold text-rose-900 outline-none"
+                                  >
+                                    {court.teamB.map((p, i) => (
+                                      <option key={`csb-${p.id}`} value={i}>{p.name}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <button
+                                  onClick={() => handleSwapCourtPairs(court.id, courtSwapSelection.aIdx, courtSwapSelection.bIdx)}
+                                  className="w-full py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg text-[11px] cursor-pointer transition"
+                                >
+                                  Confirm Pair Swap
+                                </button>
+                              </div>
+                            )}
 
                             <div className="grid grid-cols-2 gap-2">
                               <button
@@ -3568,7 +3672,7 @@ Morgan Smith"
                   <History className="w-5 h-5 text-cyan-600"/> Match History Logs
                 </h2>
                 <p className="text-gray-500 text-xs mt-1">
-                  All recorded matches for this session. Swapping a winner replays ratings, SoS, H2H, and levels cleanly.
+                  All recorded matches for this session. Swapping pairs or winners replays ratings, SoS, H2H, and levels cleanly.
                 </p>
               </div>
             </div>
@@ -3616,22 +3720,69 @@ Morgan Smith"
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0 self-end md:self-center pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 w-full md:w-auto justify-end">
-                        <span className={`text-xs font-bold px-3 py-1.5 rounded-full border shadow-2xs ${
-                          match.winningTeam === 'A' 
-                            ? 'bg-cyan-50 border-cyan-200 text-cyan-800' 
-                            : 'bg-rose-50 border-rose-200 text-rose-800'
-                        }`}>
-                          Winner: Team {match.winningTeam}
-                        </span>
+                      <div className="flex flex-col items-end gap-2 shrink-0 self-end md:self-center pt-2 md:pt-0 border-t md:border-t-0 border-gray-100 w-full md:w-auto">
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
+                          <span className={`text-xs font-bold px-3 py-1.5 rounded-full border shadow-2xs ${
+                            match.winningTeam === 'A' 
+                              ? 'bg-cyan-50 border-cyan-200 text-cyan-800' 
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                          }`}>
+                            Winner: Team {match.winningTeam}
+                          </span>
 
-                        <button
-                          onClick={() => handleSwapMatchWinner(match.id)}
-                          className="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 cursor-pointer shadow-xs"
-                          title="Swap Winner"
-                        >
-                          <Repeat className="w-3.5 h-3.5"/> Swap Winner 
-                        </button>
+                          <button
+                            onClick={() => {
+                              if (swappingMatchId === match.id) {
+                                setSwappingMatchId(null);
+                              } else {
+                                setSwappingMatchId(match.id);
+                                setSwapSelection({ aIdx: 0, bIdx: 0 });
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 cursor-pointer shadow-xs"
+                            title="Swap Players Between Teams"
+                          >
+                            <Repeat className="w-3.5 h-3.5"/> {swappingMatchId === match.id ? 'Cancel Swap' : 'Swap Pairs'}
+                          </button>
+
+                          <button
+                            onClick={() => handleSwapMatchWinner(match.id)}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 cursor-pointer shadow-xs"
+                            title="Swap Winner"
+                          >
+                            <Repeat className="w-3.5 h-3.5"/> Swap Winner 
+                          </button>
+                        </div>
+
+                        {swappingMatchId === match.id && match.teamA.length > 0 && match.teamB.length > 0 && (
+                          <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2.5 flex items-center gap-2 flex-wrap justify-end text-xs">
+                            <select
+                              value={swapSelection.aIdx}
+                              onChange={(e) => setSwapSelection(s => ({ ...s, aIdx: Number(e.target.value) }))}
+                              className="bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-cyan-900 outline-none"
+                            >
+                              {match.teamA.map((name, i) => (
+                                <option key={`msa-${i}`} value={i}>{name}</option>
+                              ))}
+                            </select>
+                            <span className="font-black text-amber-700">⇄</span>
+                            <select
+                              value={swapSelection.bIdx}
+                              onChange={(e) => setSwapSelection(s => ({ ...s, bIdx: Number(e.target.value) }))}
+                              className="bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-bold text-rose-900 outline-none"
+                            >
+                              {match.teamB.map((name, i) => (
+                                <option key={`msb-${i}`} value={i}>{name}</option>
+                              ))}
+                            </select>
+                            <button
+                              onClick={() => handleSwapMatchPairs(match.id, swapSelection.aIdx, swapSelection.bIdx)}
+                              className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg text-xs cursor-pointer transition"
+                            >
+                              Confirm
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
